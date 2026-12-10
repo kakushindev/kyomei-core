@@ -15,7 +15,7 @@ public enum DeviceModel: String, Sendable, CaseIterable, Identifiable, Codable {
     case d1202 = "D1202"
     public var id: String { rawValue }
 
-    private var ordinal: UInt8 {
+    fileprivate var ordinal: UInt8 {
         switch self {
         case .a3004: 0
         case .a3027: 1
@@ -61,81 +61,81 @@ public enum DeviceModel: String, Sendable, CaseIterable, Identifiable, Codable {
         }
     }
 
-    private static let spaceOneBytes: [UInt8] = Array("space one".utf8)
-    private static let spaceOneProBytes: [UInt8] = Array("space one pro".utf8)
-    private static let guessRules: [([UInt8], DeviceModel)] = [
-        (Array("r60i".utf8), .d1202),
-        (Array("p31i".utf8), .d1202),
-        (Array("liberty 4 nc".utf8), .a3947),
-        (Array("liberty 5".utf8), .a3957),
-        (Array("p40i".utf8), .a3955),
-        (Array("r50i nc".utf8), .a3959),
-        (Array("p30i".utf8), .a3959),
-        (Array("r50i".utf8), .a3949),
-        (Array("p20i".utf8), .a3949),
-        (Array("p25i".utf8), .a3949),
-        (Array("space a40".utf8), .a3936),
-        (Array("space q45".utf8), .a3040),
-        (Array("life q35".utf8), .a3027),
-        (Array("life q30".utf8), .a3028),
-        (Array("q30".utf8), .a3028),
-        (Array("q20i".utf8), .a3004),
-    ]
-
     @inline(__always)
-    private static func containsBytes(_ hBase: UnsafePointer<UInt8>, count hLen: Int, needle: [UInt8]) -> Bool {
-        let nLen = needle.count
-        guard nLen <= hLen else { return false }
-        let limit = hLen &- nLen
-        return needle.withUnsafeBufferPointer { nBuf in
-            guard let nBase = nBuf.baseAddress else { return false }
-            let first = nBase[0]
-            var i = 0
-            while i <= limit {
-                if hBase[i] == first {
-                    var j = 1
-                    while j < nLen && hBase[i &+ j] == nBase[j] {
-                        j &+= 1
-                    }
-                    if j == nLen { return true }
-                }
-                i &+= 1
-            }
-            return false
-        }
+    private static func matches(_ pattern: StaticString, at start: UnsafePointer<UInt8>, remaining: Int) -> Bool {
+        let count = pattern.utf8CodeUnitCount
+        guard count <= remaining else { return false }
+        let needle = pattern.utf8Start
+        for index in 0..<count where start[index] != needle[index] { return false }
+        return true
     }
 
     /// Best guess from the Bluetooth name ("soundcore R60i NC", "Soundcore Life Q30", ...).
     public static func guess(name: String, serviceCode: String? = nil) -> DeviceModel? {
-        if var code = serviceCode {
-            let isD1202 = code.withUTF8 { buf in
-                buf.count >= 4 && buf[0] == 0x31 && buf[1] == 0x32 && buf[2] == 0x30 && buf[3] == 0x32
-            }
-            if isD1202 { return .d1202 }
+        if let serviceCode, serviceCode.utf8.starts(with: "1202".utf8) { return .d1202 }
+
+        if let result = name.utf8.withContiguousStorageIfAvailable({ scanName($0) }) {
+            return result
         }
-        var nameCopy = name
-        return nameCopy.withUTF8 { utf8 -> DeviceModel? in
-            let len = utf8.count
-            guard len >= 3, let src = utf8.baseAddress else { return nil }
-            return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: len) { lower in
-                guard let dst = lower.baseAddress else { return nil }
-                var i = 0
-                while i < len {
-                    let b = src[i]
-                    dst[i] = (b >= 0x41 && b <= 0x5A) ? (b | 0x20) : b
-                    i &+= 1
-                }
-                let lowered = UnsafePointer(dst)
-                if containsBytes(lowered, count: len, needle: spaceOneBytes) {
-                    return containsBytes(lowered, count: len, needle: spaceOneProBytes) ? nil : .a3035
-                }
-                for (pattern, model) in guessRules {
-                    if containsBytes(lowered, count: len, needle: pattern) {
-                        return model
+        var noncontiguousName = name
+        return noncontiguousName.withUTF8 { scanName($0) }
+    }
+
+    private static func scanName(_ utf8: UnsafeBufferPointer<UInt8>) -> DeviceModel? {
+        let length = utf8.count
+        guard length >= 3, let source = utf8.baseAddress else { return nil }
+        return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: length) { lower in
+            let base = lower.baseAddress!
+            var best: DeviceModel?
+            var rank = 16
+            var hasSpaceOne = false
+            for index in 0..<length {
+                let byte = source[index]
+                base[index] = (byte >= 0x41 && byte <= 0x5A) ? byte | 0x20 : byte
+            }
+
+            for index in 0..<(length - 2) {
+                let start = base + index
+                let remaining = length - index
+                @inline(__always)
+                func consider(_ pattern: StaticString, _ model: DeviceModel, _ priority: Int) {
+                    if priority < rank, matches(pattern, at: start, remaining: remaining) {
+                        rank = priority
+                        best = model
                     }
                 }
-                return nil
+
+                switch start.pointee {
+                case 0x73:  // s
+                    if matches("space one", at: start, remaining: remaining) {
+                        if matches("space one pro", at: start, remaining: remaining) { return nil }
+                        hasSpaceOne = true
+                    } else if !hasSpaceOne {
+                        consider("space a40", .a3936, 10)
+                        consider("space q45", .a3040, 11)
+                    }
+                case 0x72:  // r
+                    consider("r60i", .d1202, 0)
+                    consider("r50i nc", .a3959, 5)
+                    consider("r50i", .a3949, 7)
+                case 0x70:  // p
+                    consider("p31i", .d1202, 1)
+                    consider("p40i", .a3955, 4)
+                    consider("p30i", .a3959, 6)
+                    consider("p20i", .a3949, 8)
+                    consider("p25i", .a3949, 9)
+                case 0x6C:  // l
+                    consider("liberty 4 nc", .a3947, 2)
+                    consider("liberty 5", .a3957, 3)
+                    consider("life q35", .a3027, 12)
+                    consider("life q30", .a3028, 13)
+                case 0x71:  // q
+                    consider("q30", .a3028, 14)
+                    consider("q20i", .a3004, 15)
+                default: break
+                }
             }
+            return hasSpaceOne ? .a3035 : best
         }
     }
 }
@@ -151,13 +151,17 @@ public struct DeviceState: Sendable, Equatable {
     public var caseBattery: Battery?
     public var firmwareLeft: String?
     public var firmwareRight: String?
-    public var serialNumber: String?
+    private var serialStorage: SerialStorage = .none
+    public var serialNumber: String? {
+        get { serialStorage.string }
+        set { serialStorage = SerialStorage(newValue) }
+    }
     public var soundModes: SoundModes?
     public var soundModeCycle: AmbientSoundModeCycle?
     public var equalizer: EqualizerState?
     public var buttons: ButtonState?
     public var bassUpButton: Bool?
-    public var flags: [DeviceFlag: Bool] = [:]
+    public var flags = DeviceFlagMap()
     public var dualConnections: Bool?
     public var autoPowerOff: AutoPowerOff?
     public var limitHighVolume: LimitHighVolume?
@@ -180,7 +184,7 @@ public struct DeviceState: Sendable, Equatable {
         lhs.soundModes == rhs.soundModes &&
         lhs.firmwareLeft == rhs.firmwareLeft &&
         lhs.firmwareRight == rhs.firmwareRight &&
-        lhs.serialNumber == rhs.serialNumber &&
+        lhs.serialStorage == rhs.serialStorage &&
         lhs.flags == rhs.flags &&
         lhs.buttons == rhs.buttons &&
         lhs.equalizer == rhs.equalizer
@@ -244,7 +248,7 @@ public struct DeviceState: Sendable, Equatable {
 // MARK: - Profiles
 
 public struct DeviceProfile: Sendable {
-    private final class Storage: Sendable {
+    fileprivate final class Storage: Sendable {
         let model: DeviceModel
         let soundModes: SoundModeSpec?
         let equalizer: EqualizerSpec?
@@ -292,7 +296,7 @@ public struct DeviceProfile: Sendable {
         }
     }
 
-    private let storage: Storage
+    unowned(unsafe) private let storage: Storage
 
     public var model: DeviceModel { storage.model }
     public var soundModes: SoundModeSpec? { storage.soundModes }
@@ -311,36 +315,8 @@ public struct DeviceProfile: Sendable {
     public var requestsLdac: Bool { storage.requestsLdac }
     public var flags: [DeviceFlag] { storage.flags }
 
-    init(
-        model: DeviceModel,
-        soundModes: SoundModeSpec?,
-        equalizer: EqualizerSpec?,
-        buttons: ButtonSpec?,
-        hasBassUpButton: Bool,
-        flagCommands: [DeviceFlag: Command],
-        autoPowerOffMinutes: [Int]?,
-        hasLimitHighVolume: Bool,
-        hasDualConnections: Bool,
-        hasSoundModeCycle: Bool,
-        hasSpatialAudio: Bool,
-        canResetButtons: Bool,
-        requestsLdac: Bool
-    ) {
-        self.storage = Storage(
-            model: model,
-            soundModes: soundModes,
-            equalizer: equalizer,
-            buttons: buttons,
-            hasBassUpButton: hasBassUpButton,
-            flagCommands: flagCommands,
-            autoPowerOffMinutes: autoPowerOffMinutes,
-            hasLimitHighVolume: hasLimitHighVolume,
-            hasDualConnections: hasDualConnections,
-            hasSoundModeCycle: hasSoundModeCycle,
-            hasSpatialAudio: hasSpatialAudio,
-            canResetButtons: canResetButtons,
-            requestsLdac: requestsLdac
-        )
+    fileprivate init(storage: Storage) {
+        self.storage = storage
     }
 
     public func parse(_ body: [UInt8]) throws -> DeviceState {
@@ -350,20 +326,7 @@ public struct DeviceProfile: Sendable {
     }
 
     public static func profile(for model: DeviceModel) -> DeviceProfile {
-        switch model {
-        case .a3004: Profiles.a3004
-        case .a3027: Profiles.a3027
-        case .a3028: Profiles.a3028
-        case .a3035: Profiles.a3035
-        case .a3040: Profiles.a3040
-        case .a3936: Profiles.a3936
-        case .a3947: Profiles.a3947
-        case .a3949: Profiles.a3949
-        case .a3955: Profiles.a3955
-        case .a3957: Profiles.a3957
-        case .a3959: Profiles.a3959
-        case .d1202: Profiles.d1202
-        }
+        Profiles.storageTable.allProfiles[Int(model.ordinal)]
     }
 
     /// Tries every profile, most likely first. Used when the name gives no hint.
@@ -372,11 +335,12 @@ public struct DeviceProfile: Sendable {
         guard count >= 39 else { return nil }
         return stateBody.withUnsafeBufferPointer { buf -> DeviceProfile? in
             guard let base = buf.baseAddress else { return nil }
-            if let preferred, Profiles.canParse(preferred, base, count) {
+            var headers = Profiles.HeaderValidation()
+            if let preferred, headers.canParse(preferred, base, count) {
                 return profile(for: preferred)
             }
             for model in DeviceModel.allCases where model != preferred {
-                if Profiles.canParse(model, base, count) {
+                if headers.canParse(model, base, count) {
                     return profile(for: model)
                 }
             }
@@ -423,44 +387,66 @@ private extension ByteReader {
 
 private extension DeviceState {
     @inline(__always)
+    mutating func readSerial(_ r: inout ByteReader) throws {
+        serialStorage = try Serial.readStorage(&r)
+    }
+
+    @inline(__always)
     mutating func readDualHeader(_ r: inout ByteReader, battery scale: BatteryScale) throws {
         tws = try TwsStatus.read(&r)
         (left, right) = try r.dualBattery(scale)
         (firmwareLeft, firmwareRight) = try Firmware.readDual(&r)
-        serialNumber = try Serial.read(&r)
+        try readSerial(&r)
     }
 }
 
 enum Profiles {
-    // MARK: Fast pre-check & direct dispatch
+    // The static table owns every storage object referenced by a DeviceProfile.
+    fileprivate static let storageTable: (storage: [DeviceProfile.Storage], allProfiles: [DeviceProfile]) = {
+        let storage = [
+            a3004(), lifeQ3x(.a3027), lifeQ3x(.a3028), a3035(), a3040(), a3936(),
+            a3947(), a3949(), a3955(), a3957(), a3959(), d1202(),
+        ]
+        return (storage, storage.map(DeviceProfile.init(storage:)))
+    }()
 
-    @inline(__always)
-    static func canParse(_ model: DeviceModel, _ base: UnsafePointer<UInt8>, _ count: Int) -> Bool {
-        switch model {
-        case .a3004:
-            return count >= 39 && Firmware.isValid(base + 2) && Serial.isValid(base + 7)
-        case .a3027:
-            return count >= 61 && Firmware.isValid(base + 39) && Serial.isValid(base + 44)
-        case .a3028:
-            return count >= 60 && Firmware.isValid(base + 39) && Serial.isValid(base + 44)
-        case .a3035:
-            return count >= 92 && Firmware.isValid(base + 2) && Serial.isValid(base + 7)
-        case .a3040:
-            return count >= 135 && Firmware.isValid(base + 2) && Serial.isValid(base + 7)
-        case .a3936:
-            return count >= 131 && Firmware.isValidDual(base + 6) && Serial.isValid(base + 16)
-        case .a3947:
-            return count >= 158 && Firmware.isValidDual(base + 6) && Serial.isValid(base + 16)
-        case .a3949:
-            return count >= 73 && Firmware.isValidDual(base + 6) && Serial.isValid(base + 16)
-        case .a3955:
-            return count >= 143 && Firmware.isValidDual(base + 6) && Serial.isValid(base + 16)
-        case .a3957:
-            return count >= 154 && Firmware.isValidDual(base + 6) && Serial.isValid(base + 16)
-        case .a3959:
-            return count >= 91 && Firmware.isValidDual(base + 6) && Serial.isValid(base + 16)
-        case .d1202:
-            return count >= 139 && Firmware.isValidDual(base + 6) && Serial.isValid(base + 16)
+    struct HeaderValidation {
+        private var first: Int8 = -1
+        private var second: Int8 = -1
+        private var dual: Int8 = -1
+
+        @inline(__always)
+        private static func cached(_ value: inout Int8, validating: () -> Bool) -> Bool {
+            if value < 0 { value = validating() ? 1 : 0 }
+            return value == 1
+        }
+
+        @inline(__always)
+        mutating func canParse(_ model: DeviceModel, _ base: UnsafePointer<UInt8>, _ count: Int) -> Bool {
+            let minimum: Int
+            switch model {
+            case .a3004: minimum = 39
+            case .a3027: minimum = 61
+            case .a3028: minimum = 60
+            case .a3035: minimum = 92
+            case .a3040: minimum = 135
+            case .a3936: minimum = 131
+            case .a3947: minimum = 158
+            case .a3949: minimum = 73
+            case .a3955: minimum = 143
+            case .a3957: minimum = 154
+            case .a3959: minimum = 91
+            case .d1202: minimum = 139
+            }
+            guard count >= minimum else { return false }
+            switch model {
+            case .a3004, .a3035, .a3040:
+                return Self.cached(&first) { Firmware.isValid(base + 2) && Serial.isValid(base + 7) }
+            case .a3027, .a3028:
+                return Self.cached(&second) { Firmware.isValid(base + 39) && Serial.isValid(base + 44) }
+            default:
+                return Self.cached(&dual) { Firmware.isValidDual(base + 6) && Serial.isValid(base + 16) }
+            }
         }
     }
 
@@ -483,27 +469,29 @@ enum Profiles {
 
     // MARK: Over-ear
 
-    static let a3004 = DeviceProfile(
-        model: .a3004,
-        soundModes: SoundModeSpecs.firstGeneration(noiseCancelingModes: []),
-        equalizer: EqualizerSpec(channels: 1, bands: 10, presets: EqualizerPresets.common,
-                                 customPresetID: EqualizerState.customPresetID, requiresBothEarbuds: false, writer: .drc),
-        buttons: nil, hasBassUpButton: false, flagCommands: [:], autoPowerOffMinutes: nil,
-        hasLimitHighVolume: false, hasDualConnections: false, hasSoundModeCycle: false, hasSpatialAudio: false,
-        canResetButtons: false, requestsLdac: false)
+    private static func a3004() -> DeviceProfile.Storage {
+        DeviceProfile.Storage(
+            model: .a3004,
+            soundModes: SoundModeSpecs.firstGeneration(noiseCancelingModes: []),
+            equalizer: EqualizerSpec(channels: 1, bands: 10, presets: EqualizerPresets.common,
+                                     customPresetID: EqualizerState.customPresetID, requiresBothEarbuds: false, writer: .drc),
+            buttons: nil, hasBassUpButton: false, flagCommands: [:], autoPowerOffMinutes: nil,
+            hasLimitHighVolume: false, hasDualConnections: false, hasSoundModeCycle: false, hasSpatialAudio: false,
+            canResetButtons: false, requestsLdac: false)
+    }
 
     private static func parseA3004(_ r: inout ByteReader) throws -> DeviceState {
         var s = DeviceState(model: .a3004)
         s.left = Battery(rawLevel: try r.u8(), isCharging: try r.charging(), scale: BatteryScale(max: 5))
         s.firmwareLeft = try Firmware.read(&r)
-        s.serialNumber = try Serial.read(&r)
+        try s.readSerial(&r)
         s.equalizer = try EqualizerState.read(&r, channels: 1, bands: 10)
         s.soundModes = try SoundModeSpecs.decodeFirstGeneration(&r)
         return s
     }
 
-    private static func lifeQ3x(_ model: DeviceModel) -> DeviceProfile {
-        DeviceProfile(
+    private static func lifeQ3x(_ model: DeviceModel) -> DeviceProfile.Storage {
+        DeviceProfile.Storage(
             model: model,
             soundModes: SoundModeSpecs.firstGeneration(noiseCancelingModes: [.transport, .indoor, .outdoor]),
             equalizer: EqualizerSpec(channels: 1, bands: 8, presets: EqualizerPresets.common,
@@ -525,9 +513,8 @@ enum Profiles {
         try r.skip(1 + 2 * 8 + 4)  // basic HearID
         s.soundModes = try SoundModeSpecs.decodeFirstGeneration(&r)
         s.firmwareLeft = try Firmware.read(&r)
-        s.serialNumber = try Serial.read(&r)
+        try s.readSerial(&r)
         if model == .a3027 {
-            s.flags.reserveCapacity(1)
             s.flags[.wearingDetection] = try r.bool()
         } else if r.remaining >= 7 {
             try r.skip(3)  // unknown, touch control, dual connections
@@ -536,26 +523,24 @@ enum Profiles {
         return s
     }
 
-    static let a3027 = lifeQ3x(.a3027)
-    static let a3028 = lifeQ3x(.a3028)
-
-    static let a3040 = DeviceProfile(
-        model: .a3040, soundModes: SoundModeSpecs.a3040,
-        equalizer: EqualizerSpec(channels: 1, bands: 10, presets: EqualizerPresets.spaceQ45,
-                                 customPresetID: EqualizerState.customPresetID, requiresBothEarbuds: false, writer: .spaceQ45),
-        buttons: nil, hasBassUpButton: true,
-        flagCommands: flags([.ldac, .voicePrompt, .lowBatteryPrompt],
-                            overrides: [.voicePrompt: Command(0x01, 0xAE), .lowBatteryPrompt: Command(0x01, 0xAF)]),
-        autoPowerOffMinutes: halfHours, hasLimitHighVolume: true, hasDualConnections: true, hasSoundModeCycle: true,
-        hasSpatialAudio: false, canResetButtons: false, requestsLdac: false)
+    private static func a3040() -> DeviceProfile.Storage {
+        DeviceProfile.Storage(
+            model: .a3040, soundModes: SoundModeSpecs.a3040,
+            equalizer: EqualizerSpec(channels: 1, bands: 10, presets: EqualizerPresets.spaceQ45,
+                                     customPresetID: EqualizerState.customPresetID, requiresBothEarbuds: false, writer: .spaceQ45),
+            buttons: nil, hasBassUpButton: true,
+            flagCommands: flags([.ldac, .voicePrompt, .lowBatteryPrompt],
+                                overrides: [.voicePrompt: Command(0x01, 0xAE), .lowBatteryPrompt: Command(0x01, 0xAF)]),
+            autoPowerOffMinutes: halfHours, hasLimitHighVolume: true, hasDualConnections: true, hasSoundModeCycle: true,
+            hasSpatialAudio: false, canResetButtons: false, requestsLdac: false)
+    }
 
     private static func parseA3040(_ r: inout ByteReader) throws -> DeviceState {
         var s = DeviceState(model: .a3040)
-        s.flags.reserveCapacity(3)
         s.left = Battery(rawLevel: try r.u8(), scale: BatteryScale(max: 5))
         try r.skip(1)
         s.firmwareLeft = try Firmware.read(&r)
-        s.serialNumber = try Serial.read(&r)
+        try s.readSerial(&r)
         var eq = try EqualizerState.read(&r, channels: 1, bands: 10)
         try r.skip(10 + 2)  // DRC, unknown
         s.bassUpButton = try r.u8() == ButtonAction.bassUp.rawValue
@@ -571,10 +556,10 @@ enum Profiles {
         s.flags[.lowBatteryPrompt] = try r.bool()
         try r.skip(5)
         let hEnabled = try r.bool()
-        let hVol = [try Volume.readOptional(&r, bands: 10), try Volume.readOptional(&r, bands: 10)]
+        let hVol = try HearID.readChannels(&r, channels: 2, bands: 10)
         let hTime = try HearID.readTime(&r)
         let hType = try r.u8()
-        let hCustom = [try Volume.readOptional(&r, bands: 10), try Volume.readOptional(&r, bands: 10)]
+        let hCustom = try HearID.readChannels(&r, channels: 2, bands: 10)
         try r.skip(10)
         let hGenre = try r.u16le()
         eq.hearID = HearID(
@@ -589,30 +574,31 @@ enum Profiles {
         return s
     }
 
-    static let a3035 = DeviceProfile(
-        model: .a3035, soundModes: SoundModeSpecs.a3035,
-        equalizer: EqualizerSpec(channels: 1, bands: 10, presets: EqualizerPresets.spaceOne,
-                                 customPresetID: EqualizerState.customPresetID, requiresBothEarbuds: false, writer: .spaceOne),
-        buttons: nil, hasBassUpButton: true,
-        flagCommands: flags([.autoPlayPause, .ldac, .batteryAlert, .ambientSoundModeVoicePrompt],
-                            overrides: [.batteryAlert: Command(0x01, 0xAF), .ambientSoundModeVoicePrompt: Command(0x01, 0xAE)]),
-        autoPowerOffMinutes: halfHours, hasLimitHighVolume: true, hasDualConnections: true, hasSoundModeCycle: true,
-        hasSpatialAudio: false, canResetButtons: false, requestsLdac: false)
+    private static func a3035() -> DeviceProfile.Storage {
+        DeviceProfile.Storage(
+            model: .a3035, soundModes: SoundModeSpecs.a3035,
+            equalizer: EqualizerSpec(channels: 1, bands: 10, presets: EqualizerPresets.spaceOne,
+                                     customPresetID: EqualizerState.customPresetID, requiresBothEarbuds: false, writer: .spaceOne),
+            buttons: nil, hasBassUpButton: true,
+            flagCommands: flags([.autoPlayPause, .ldac, .batteryAlert, .ambientSoundModeVoicePrompt],
+                                overrides: [.batteryAlert: Command(0x01, 0xAF), .ambientSoundModeVoicePrompt: Command(0x01, 0xAE)]),
+            autoPowerOffMinutes: halfHours, hasLimitHighVolume: true, hasDualConnections: true, hasSoundModeCycle: true,
+            hasSpatialAudio: false, canResetButtons: false, requestsLdac: false)
+    }
 
     private static func parseA3035(_ r: inout ByteReader) throws -> DeviceState {
         var s = DeviceState(model: .a3035)
-        s.flags.reserveCapacity(4)
         s.left = Battery(rawLevel: try r.u8(), scale: BatteryScale(max: 5))
         try r.skip(1)
         s.firmwareLeft = try Firmware.read(&r)
-        s.serialNumber = try Serial.read(&r)
+        try s.readSerial(&r)
         var eq = try EqualizerState.read(&r, channels: 1, bands: 10)
         try r.skip(2)
         let hEnabled = try r.bool()
-        let hVol = [try Volume.readOptional(&r, bands: 10)]
+        let hVol = try HearID.readChannels(&r, channels: 1, bands: 10)
         let hTime = try HearID.readTime(&r)
         let hType = try r.u8()
-        let hCustom = [try Volume.readOptional(&r, bands: 10)]
+        let hCustom = try HearID.readChannels(&r, channels: 1, bands: 10)
         let hGenre = UInt16(try r.u8())
         eq.hearID = HearID(
             isEnabled: hEnabled,
@@ -652,17 +638,18 @@ enum Profiles {
         ],
         ignoreEnabledFlag: true, supportsSetAll: false)
 
-    static let a3949 = DeviceProfile(
-        model: .a3949, soundModes: nil,
-        equalizer: EqualizerSpec(channels: 1, bands: 10, presets: EqualizerPresets.type2,
-                                 customPresetID: nil, requiresBothEarbuds: true, writer: .drc),
-        buttons: a3949Buttons, hasBassUpButton: false, flagCommands: flags([.gamingMode, .touchTone]),
-        autoPowerOffMinutes: nil, hasLimitHighVolume: false, hasDualConnections: false, hasSoundModeCycle: false,
-        hasSpatialAudio: false, canResetButtons: true, requestsLdac: false)
+    private static func a3949() -> DeviceProfile.Storage {
+        DeviceProfile.Storage(
+            model: .a3949, soundModes: nil,
+            equalizer: EqualizerSpec(channels: 1, bands: 10, presets: EqualizerPresets.type2,
+                                     customPresetID: nil, requiresBothEarbuds: true, writer: .drc),
+            buttons: a3949Buttons, hasBassUpButton: false, flagCommands: flags([.gamingMode, .touchTone]),
+            autoPowerOffMinutes: nil, hasLimitHighVolume: false, hasDualConnections: false, hasSoundModeCycle: false,
+            hasSpatialAudio: false, canResetButtons: true, requestsLdac: false)
+    }
 
     private static func parseA3949(_ r: inout ByteReader) throws -> DeviceState {
         var s = DeviceState(model: .a3949)
-        s.flags.reserveCapacity(2)
         try s.readDualHeader(&r, battery: BatteryScale(max: 5))
         s.equalizer = try EqualizerState.read(&r, channels: 1, bands: 10)
         try r.skip(11)
@@ -675,18 +662,19 @@ enum Profiles {
 
     static let a3959Buttons = ButtonSpec.fourPress(ignoreEnabled: true)
 
-    static let a3959 = DeviceProfile(
-        model: .a3959, soundModes: SoundModeSpecs.a3959,
-        equalizer: EqualizerSpec(channels: 1, bands: 10, presets: EqualizerPresets.type2,
-                                 customPresetID: EqualizerState.customPresetID, requiresBothEarbuds: true, writer: .drc),
-        buttons: a3959Buttons, hasBassUpButton: false,
-        flagCommands: flags([.touchTone, .surroundSound, .lowBatteryPrompt, .gamingMode]),
-        autoPowerOffMinutes: tenToSixty, hasLimitHighVolume: false, hasDualConnections: true, hasSoundModeCycle: true,
-        hasSpatialAudio: false, canResetButtons: true, requestsLdac: false)
+    private static func a3959() -> DeviceProfile.Storage {
+        DeviceProfile.Storage(
+            model: .a3959, soundModes: SoundModeSpecs.a3959,
+            equalizer: EqualizerSpec(channels: 1, bands: 10, presets: EqualizerPresets.type2,
+                                     customPresetID: EqualizerState.customPresetID, requiresBothEarbuds: true, writer: .drc),
+            buttons: a3959Buttons, hasBassUpButton: false,
+            flagCommands: flags([.touchTone, .surroundSound, .lowBatteryPrompt, .gamingMode]),
+            autoPowerOffMinutes: tenToSixty, hasLimitHighVolume: false, hasDualConnections: true, hasSoundModeCycle: true,
+            hasSpatialAudio: false, canResetButtons: true, requestsLdac: false)
+    }
 
     private static func parseA3959(_ r: inout ByteReader) throws -> DeviceState {
         var s = DeviceState(model: .a3959)
-        s.flags.reserveCapacity(4)
         try s.readDualHeader(&r, battery: BatteryScale(max: 10))
         s.equalizer = try EqualizerState.read(&r, channels: 1, bands: 10)
         try r.skip(11)
@@ -715,29 +703,30 @@ enum Profiles {
 
     static let a3947Buttons = ButtonSpec.fourPress(enabled: .twsLowBits, ignoreEnabled: true, tripleBeforeLong: false)
 
-    static let a3947 = DeviceProfile(
-        model: .a3947, soundModes: SoundModeSpecs.a3947,
-        equalizer: EqualizerSpec(channels: 2, bands: 10, presets: EqualizerPresets.type2,
-                                 customPresetID: EqualizerState.customPresetID, requiresBothEarbuds: true, writer: .liberty4NC),
-        buttons: a3947Buttons, hasBassUpButton: false,
-        flagCommands: flags([.ldac, .touchTone, .gamingMode, .soundLeakCompensation, .surroundSound, .autoPlayPause,
-                             .wearingTone, .touchLock, .lowBatteryPrompt],
-                            overrides: [.gamingMode: Command(0x10, 0x85)]),
-        autoPowerOffMinutes: tenToSixty, hasLimitHighVolume: true, hasDualConnections: false, hasSoundModeCycle: true,
-        hasSpatialAudio: false, canResetButtons: true, requestsLdac: true)
+    private static func a3947() -> DeviceProfile.Storage {
+        DeviceProfile.Storage(
+            model: .a3947, soundModes: SoundModeSpecs.a3947,
+            equalizer: EqualizerSpec(channels: 2, bands: 10, presets: EqualizerPresets.type2,
+                                     customPresetID: EqualizerState.customPresetID, requiresBothEarbuds: true, writer: .liberty4NC),
+            buttons: a3947Buttons, hasBassUpButton: false,
+            flagCommands: flags([.ldac, .touchTone, .gamingMode, .soundLeakCompensation, .surroundSound, .autoPlayPause,
+                                 .wearingTone, .touchLock, .lowBatteryPrompt],
+                                overrides: [.gamingMode: Command(0x10, 0x85)]),
+            autoPowerOffMinutes: tenToSixty, hasLimitHighVolume: true, hasDualConnections: false, hasSoundModeCycle: true,
+            hasSpatialAudio: false, canResetButtons: true, requestsLdac: true)
+    }
 
     private static func parseA3947(_ r: inout ByteReader) throws -> DeviceState {
         var s = DeviceState(model: .a3947)
-        s.flags.reserveCapacity(8)
         try s.readDualHeader(&r, battery: BatteryScale(max: 5))
         try r.skip(5)
         var eq = try EqualizerState.read(&r, channels: 2, bands: 10)
         try r.skip(1)
         let hEnabled = try r.bool()
-        let hVol = [try Volume.readOptional(&r, bands: 10), try Volume.readOptional(&r, bands: 10)]
+        let hVol = try HearID.readChannels(&r, channels: 2, bands: 10)
         let hTime = try HearID.readTime(&r)
         let hType = try r.u8()
-        let hCustom = [try Volume.readOptional(&r, bands: 10), try Volume.readOptional(&r, bands: 10)]
+        let hCustom = try HearID.readChannels(&r, channels: 2, bands: 10)
         let hGenre = UInt16(try r.u8())
         try r.skip(1)
         eq.hearID = HearID(
@@ -774,19 +763,20 @@ enum Profiles {
 
     static let a3957Buttons = ButtonSpec.fourPress(ignoreEnabled: false)
 
-    static let a3957 = DeviceProfile(
-        model: .a3957, soundModes: SoundModeSpecs.a3957,
-        equalizer: EqualizerSpec(channels: 2, bands: 10, presets: EqualizerPresets.type2,
-                                 customPresetID: EqualizerState.customPresetID, requiresBothEarbuds: true, writer: .interleaved),
-        buttons: a3957Buttons, hasBassUpButton: false,
-        flagCommands: flags([.ldac, .touchTone, .lowBatteryPrompt, .wearingTone, .wearingDetection, .soundLeakCompensation, .gamingMode],
-                            overrides: [.gamingMode: Command(0x10, 0x85)]),
-        autoPowerOffMinutes: tenToSixty, hasLimitHighVolume: true, hasDualConnections: true, hasSoundModeCycle: true,
-        hasSpatialAudio: false, canResetButtons: true, requestsLdac: false)
+    private static func a3957() -> DeviceProfile.Storage {
+        DeviceProfile.Storage(
+            model: .a3957, soundModes: SoundModeSpecs.a3957,
+            equalizer: EqualizerSpec(channels: 2, bands: 10, presets: EqualizerPresets.type2,
+                                     customPresetID: EqualizerState.customPresetID, requiresBothEarbuds: true, writer: .interleaved),
+            buttons: a3957Buttons, hasBassUpButton: false,
+            flagCommands: flags([.ldac, .touchTone, .lowBatteryPrompt, .wearingTone, .wearingDetection, .soundLeakCompensation, .gamingMode],
+                                overrides: [.gamingMode: Command(0x10, 0x85)]),
+            autoPowerOffMinutes: tenToSixty, hasLimitHighVolume: true, hasDualConnections: true, hasSoundModeCycle: true,
+            hasSpatialAudio: false, canResetButtons: true, requestsLdac: false)
+    }
 
     private static func parseA3957(_ r: inout ByteReader) throws -> DeviceState {
         var s = DeviceState(model: .a3957)
-        s.flags.reserveCapacity(7)
         let scale = BatteryScale(max: 10, offset: 1)
         try s.readDualHeader(&r, battery: scale)
         try r.skip(5)
@@ -817,17 +807,18 @@ enum Profiles {
 
     static let a3955Buttons = ButtonSpec.fourPress(ignoreEnabled: false)
 
-    static let a3955 = DeviceProfile(
-        model: .a3955, soundModes: SoundModeSpecs.a3955,
-        equalizer: EqualizerSpec(channels: 2, bands: 10, presets: EqualizerPresets.type2,
-                                 customPresetID: EqualizerState.customPresetID, requiresBothEarbuds: true, writer: .p40i),
-        buttons: a3955Buttons, hasBassUpButton: false, flagCommands: flags([.touchTone, .lowBatteryPrompt]),
-        autoPowerOffMinutes: tenToSixty, hasLimitHighVolume: true, hasDualConnections: true, hasSoundModeCycle: true,
-        hasSpatialAudio: false, canResetButtons: true, requestsLdac: false)
+    private static func a3955() -> DeviceProfile.Storage {
+        DeviceProfile.Storage(
+            model: .a3955, soundModes: SoundModeSpecs.a3955,
+            equalizer: EqualizerSpec(channels: 2, bands: 10, presets: EqualizerPresets.type2,
+                                     customPresetID: EqualizerState.customPresetID, requiresBothEarbuds: true, writer: .p40i),
+            buttons: a3955Buttons, hasBassUpButton: false, flagCommands: flags([.touchTone, .lowBatteryPrompt]),
+            autoPowerOffMinutes: tenToSixty, hasLimitHighVolume: true, hasDualConnections: true, hasSoundModeCycle: true,
+            hasSpatialAudio: false, canResetButtons: true, requestsLdac: false)
+    }
 
     private static func parseA3955(_ r: inout ByteReader) throws -> DeviceState {
         var s = DeviceState(model: .a3955)
-        s.flags.reserveCapacity(2)
         try s.readDualHeader(&r, battery: BatteryScale(max: 5))
         try r.skip(5)
         s.caseBattery = Battery(rawLevel: try r.u8(), scale: BatteryScale(max: 5))
@@ -865,18 +856,19 @@ enum Profiles {
         ],
         ignoreEnabledFlag: false, supportsSetAll: false)
 
-    static let a3936 = DeviceProfile(
-        model: .a3936, soundModes: SoundModeSpecs.a3936,
-        equalizer: EqualizerSpec(channels: 2, bands: 10, presets: EqualizerPresets.type2,
-                                 customPresetID: EqualizerState.customPresetID, requiresBothEarbuds: true,
-                                 writer: .customHearID(forceSupportsHearID: true)),
-        buttons: a3936Buttons, hasBassUpButton: false, flagCommands: flags([.ldac, .touchTone, .gamingMode]),
-        autoPowerOffMinutes: halfHours, hasLimitHighVolume: false, hasDualConnections: true, hasSoundModeCycle: true,
-        hasSpatialAudio: false, canResetButtons: true, requestsLdac: false)
+    private static func a3936() -> DeviceProfile.Storage {
+        DeviceProfile.Storage(
+            model: .a3936, soundModes: SoundModeSpecs.a3936,
+            equalizer: EqualizerSpec(channels: 2, bands: 10, presets: EqualizerPresets.type2,
+                                     customPresetID: EqualizerState.customPresetID, requiresBothEarbuds: true,
+                                     writer: .customHearID(forceSupportsHearID: true)),
+            buttons: a3936Buttons, hasBassUpButton: false, flagCommands: flags([.ldac, .touchTone, .gamingMode]),
+            autoPowerOffMinutes: halfHours, hasLimitHighVolume: false, hasDualConnections: true, hasSoundModeCycle: true,
+            hasSpatialAudio: false, canResetButtons: true, requestsLdac: false)
+    }
 
     private static func parseA3936(_ r: inout ByteReader) throws -> DeviceState {
         var s = DeviceState(model: .a3936)
-        s.flags.reserveCapacity(3)
         try s.readDualHeader(&r, battery: BatteryScale(max: 5))
         var eq = try EqualizerState.read(&r, channels: 2, bands: 10)
         eq.ageRange = try r.u8()
@@ -898,17 +890,18 @@ enum Profiles {
 
     static let d1202Buttons = ButtonSpec.fourPress(ignoreEnabled: false, single: ButtonAction.minimal)
 
-    static let d1202 = DeviceProfile(
-        model: .d1202, soundModes: SoundModeSpecs.d1202,
-        equalizer: EqualizerSpec(channels: 2, bands: 10, presets: EqualizerPresets.type2,
-                                 customPresetID: EqualizerState.customPresetID, requiresBothEarbuds: true, writer: .interleaved),
-        buttons: d1202Buttons, hasBassUpButton: false, flagCommands: flags([.ldac, .touchTone, .lowBatteryPrompt]),
-        autoPowerOffMinutes: tenToSixty, hasLimitHighVolume: true, hasDualConnections: true, hasSoundModeCycle: false,
-        hasSpatialAudio: true, canResetButtons: true, requestsLdac: false)
+    private static func d1202() -> DeviceProfile.Storage {
+        DeviceProfile.Storage(
+            model: .d1202, soundModes: SoundModeSpecs.d1202,
+            equalizer: EqualizerSpec(channels: 2, bands: 10, presets: EqualizerPresets.type2,
+                                     customPresetID: EqualizerState.customPresetID, requiresBothEarbuds: true, writer: .interleaved),
+            buttons: d1202Buttons, hasBassUpButton: false, flagCommands: flags([.ldac, .touchTone, .lowBatteryPrompt]),
+            autoPowerOffMinutes: tenToSixty, hasLimitHighVolume: true, hasDualConnections: true, hasSoundModeCycle: false,
+            hasSpatialAudio: true, canResetButtons: true, requestsLdac: false)
+    }
 
     private static func parseD1202(_ r: inout ByteReader) throws -> DeviceState {
         var s = DeviceState(model: .d1202)
-        s.flags.reserveCapacity(3)
         let scale = BatteryScale(max: 10, offset: 1)
         try s.readDualHeader(&r, battery: scale)
         try r.skip(5)

@@ -3,73 +3,29 @@ import SwiftUI
 
 struct EqualizerView: View {
     @Environment(DeviceController.self) private var controller
-    @ViewState private var bands: [Int16] = Array(repeating: 0, count: 8)
-    @ViewState private var isEditing = false
-    @ViewState private var showingSave = false
-    @ViewState private var profileName = ""
-
-    private let columns = [GridItem(.adaptive(minimum: 136), spacing: 8)]
 
     var body: some View {
-        if let s = controller.state, let eq = s.equalizer, let spec = controller.profile?.equalizer {
-            let locked = spec.requiresBothEarbuds && s.tws?.isConnected == false
+        if let state = controller.state, let eq = state.equalizer, let spec = controller.profile?.equalizer {
+            let locked = spec.requiresBothEarbuds && state.tws?.isConnected == false
             let editable = spec.allowsCustom && !locked
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    VStack(spacing: 14) {
-                        HStack(alignment: .top) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(controller.equalizerName(s) ?? "Equalizer").font(.title3.weight(.semibold))
-                                    .contentTransition(.opacity)
-                                Text(hint(s, spec, locked: locked)).font(.callout).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if spec.allowsCustom {
-                                Button("Reset") { commit(Array(repeating: 0, count: 8)) }
-                                    .disabled(!editable || (bands.allSatisfy { $0 == 0 } && eq.isCustom))
-                                Button("Save…") {
-                                    profileName = ""
-                                    showingSave = true
-                                }
-                                .disabled(!editable)
-                            }
-                        }
-                        ZStack {
-                            // Inset so the curve's points sit on the slider knobs.
-                            GeometryReader { geo in
-                                EqualizerCurve(tenths: bands)
-                                    .padding(.horizontal, geo.size.width / 16)
-                                    .padding(.vertical, 28)
-                            }
-                            .allowsHitTesting(false)
-                            HStack(spacing: 0) {
-                                ForEach(0..<8, id: \.self) { i in
-                                    BandSlider(
-                                        tenths: Binding(get: { bands[i] }, set: { v in
-                                            isEditing = true
-                                            bands[i] = v
-                                            controller.setCustomBands(bands)
-                                        }),
-                                        frequency: equalizerFrequencies[i],
-                                        isEnabled: editable,
-                                        onCommit: { isEditing = false })
-                                    .frame(maxWidth: .infinity)
-                                }
-                            }
-                        }
-                        .frame(height: 240)
-                    }
-                    .padding(18)
-                    .glassPanel(cornerRadius: 24)
+                    EqualizerEditorCard(
+                        equalizer: eq,
+                        title: controller.equalizerName(state) ?? "Equalizer",
+                        hint: hint(state, spec, locked: locked),
+                        allowsCustom: spec.allowsCustom,
+                        editable: editable
+                    )
 
                     if spec.allowsCustom, !controller.customProfiles.profiles.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("My Profiles").font(.headline)
-                            LazyVGrid(columns: columns, spacing: 8) {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 136), spacing: 8)], spacing: 8) {
                                 ForEach(controller.customProfiles.profiles) { profile in
                                     PresetChip(title: profile.name, tenths: profile.bands,
                                                isSelected: eq.isCustom && eq.visible == profile.bands) {
-                                        commit(profile.bands)
+                                        withAnimation(.smooth) { controller.setCustomBands(profile.bands) }
                                     }
                                     .disabled(!editable)
                                     .contextMenu {
@@ -80,60 +36,145 @@ struct EqualizerView: View {
                         }
                     }
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Presets").font(.headline)
-                        LazyVGrid(columns: columns, spacing: 8) {
-                            ForEach(spec.presets) { preset in
-                                PresetChip(title: preset.name, tenths: Array(preset.bands.prefix(8)),
-                                           isSelected: !eq.isCustom && eq.presetID == preset.id) {
-                                    controller.selectPreset(preset)
-                                }
-                                .disabled(locked)
-                            }
-                        }
-                    }
+                    EqualizerPresetsGrid(
+                        presets: spec.presets,
+                        selectedPresetID: eq.isCustom ? nil : eq.presetID,
+                        locked: locked,
+                        onSelect: controller.selectPreset
+                    )
+                    .equatable()
                 }
                 .padding(20)
                 .frame(maxWidth: 840)
                 .frame(maxWidth: .infinity)
             }
-            .onAppear { bands = eq.visible }
-            .onChange(of: eq.visible) { _, new in
-                if !isEditing { withAnimation(.smooth) { bands = new } }
-            }
-            .sheet(isPresented: $showingSave) {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("Save Custom EQ").font(.headline)
-                    TextField("Profile name", text: $profileName).frame(width: 260)
-                        .onSubmit(saveProfile)
-                    HStack {
-                        Spacer()
-                        Button("Cancel", role: .cancel) { showingSave = false }
-                        Button("Save", action: saveProfile)
-                            .keyboardShortcut(.defaultAction)
-                            .disabled(profileName.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                }
-                .padding(20)
-            }
         }
     }
 
-    private func hint(_ s: DeviceState, _ spec: EqualizerSpec, locked: Bool) -> String {
+    private func hint(_ state: DeviceState, _ spec: EqualizerSpec, locked: Bool) -> String {
         if locked { return "Put both earbuds in to change the equalizer." }
         if !spec.allowsCustom { return "This model only supports the built-in presets." }
-        if s.spatialAudio?.isEnabled == true { return "Spatial audio is on. Changing the EQ turns it off." }
+        if state.spatialAudio?.isEnabled == true { return "Spatial audio is on. Changing the EQ turns it off." }
         return "Drag a band to shape your sound. Double-click a band to reset it."
+    }
+}
+
+private struct EqualizerEditorCard: View {
+    @Environment(DeviceController.self) private var controller
+    let equalizer: EqualizerState
+    let title: String
+    let hint: String
+    let allowsCustom: Bool
+    let editable: Bool
+
+    @ViewState private var bands: [Int16] = Array(repeating: 0, count: 8)
+    @ViewState private var isEditing = false
+    @ViewState private var showingSave = false
+    @ViewState private var profileName = ""
+
+    var body: some View {
+        VStack(spacing: 14) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.title3.weight(.semibold))
+                        .contentTransition(.opacity)
+                    Text(hint).font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if allowsCustom {
+                    Button("Reset") {
+                        let reset = Array(repeating: Int16(0), count: 8)
+                        withAnimation(.smooth) { bands = reset }
+                        controller.setCustomBands(reset)
+                    }
+                    .disabled(!editable || (bands.allSatisfy { $0 == 0 } && equalizer.isCustom))
+                    Button("Save…") {
+                        profileName = ""
+                        showingSave = true
+                    }
+                    .disabled(!editable)
+                }
+            }
+            ZStack {
+                // Inset so the curve's points sit on the slider knobs.
+                GeometryReader { geometry in
+                    EqualizerCurve(tenths: bands)
+                        .padding(.horizontal, geometry.size.width / 16)
+                        .padding(.vertical, 28)
+                }
+                .allowsHitTesting(false)
+                HStack(spacing: 0) {
+                    ForEach(equalizerFrequencies.indices, id: \.self) { index in
+                        BandSlider(
+                            tenths: Binding(get: { bands[index] }, set: { value in
+                                isEditing = true
+                                bands[index] = value
+                                controller.setCustomBands(bands)
+                            }),
+                            frequency: equalizerFrequencies[index],
+                            isEnabled: editable,
+                            onCommit: { isEditing = false }
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+            }
+            .frame(height: 240)
+        }
+        .padding(18)
+        .glassPanel(cornerRadius: 24)
+        .onChange(of: equalizer.visible, initial: true) { old, new in
+            guard !isEditing else { return }
+            let missing = equalizerFrequencies.count - new.count
+            withAnimation(old == new ? nil : .smooth) {
+                bands = missing > 0 ? new + Array(repeating: 0, count: missing) : new
+            }
+        }
+        .sheet(isPresented: $showingSave) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Save Custom EQ").font(.headline)
+                TextField("Profile name", text: $profileName).frame(width: 260)
+                    .onSubmit(saveProfile)
+                HStack {
+                    Spacer()
+                    Button("Cancel", role: .cancel) { showingSave = false }
+                    Button("Save", action: saveProfile)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(profileName.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .padding(20)
+        }
     }
 
     private func saveProfile() {
         controller.customProfiles.save(name: profileName, bands: bands)
         showingSave = false
     }
+}
 
-    private func commit(_ values: [Int16]) {
-        withAnimation(.smooth) { bands = values }
-        controller.setCustomBands(values)
+private struct EqualizerPresetsGrid: View, Equatable {
+    let presets: [EqualizerPreset]
+    let selectedPresetID: UInt16?
+    let locked: Bool
+    let onSelect: (EqualizerPreset) -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.selectedPresetID == rhs.selectedPresetID && lhs.locked == rhs.locked && lhs.presets == rhs.presets
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Presets").font(.headline)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 136), spacing: 8)], spacing: 8) {
+                ForEach(presets) { preset in
+                    PresetChip(title: preset.name, tenths: preset.visibleBands, isSelected: selectedPresetID == preset.id) {
+                        onSelect(preset)
+                    }
+                    .disabled(locked)
+                }
+            }
+        }
     }
 }
 

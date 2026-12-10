@@ -121,7 +121,14 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         return false
     }
 
+    private static let cachedAmbientURLs: [URL] = (0...2).map {
+        URL(string: "\(Brand.urlScheme)://ambient/\($0)")!
+    }
+
     /// URL the widget opens to switch sound mode through the app.
-    public static func ambientURL(_ mode: UInt8) -> URL { URL(string: "\(Brand.urlScheme)://ambient/\(mode)")! }
+    public static func ambientURL(_ mode: UInt8) -> URL {
+        if Int(mode) < cachedAmbientURLs.count { return cachedAmbientURLs[Int(mode)] }
+        return URL(string: "\(Brand.urlScheme)://ambient/\(mode)")!
+    }
     public static let openURL = URL(string: "\(Brand.urlScheme)://open")!
 }

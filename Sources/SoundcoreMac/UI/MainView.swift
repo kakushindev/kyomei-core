@@ -56,41 +56,70 @@ struct MainView: View {
     var body: some View {
         let panes = Pane.available(for: controller.profile)
         let current = panes.contains(selection) ? selection : .overview
-        NavigationSplitView {
-            List(panes, selection: Binding(get: { current }, set: { selection = $0 ?? .overview })) { pane in
-                Label(pane.title, systemImage: pane.symbol).tag(pane)
-            }
-            .navigationSplitViewColumnWidth(min: 200, ideal: 220)
-            .safeAreaInset(edge: .bottom) { DeviceSwitcher().padding(10) }
-            .animation(.smooth, value: panes)
-        } detail: {
-            ZStack {
-                if controller.status == .connected, controller.hasState {
-                    detail(for: current)
-                        .id(current)
-                        .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 8)), removal: .opacity))
-                } else {
-                    ConnectionStateView()
-                        .transition(.opacity)
+        HStack(spacing: 0) {
+            VStack(spacing: 2) {
+                ForEach(panes) { pane in
+                    SidebarButton(pane: pane, isSelected: pane == current) { selection = pane }
                 }
+                Spacer(minLength: 8)
+                DeviceSwitcher()
             }
-            .animation(.smooth(duration: 0.28), value: current)
-            .animation(.smooth(duration: 0.35), value: controller.status)
-            .navigationTitle(current.title)
-            .navigationSubtitle(controller.status == .connected ? controller.deviceName : "")
-            .toolbar {
-                ToolbarItem {
-                    Button {
-                        controller.refresh()
-                    } label: {
-                        Label("Refresh", systemImage: "arrow.clockwise")
+            .padding(.horizontal, 10)
+            .padding(.top, 36)
+            .padding(.bottom, 10)
+            .frame(width: 210)
+            .background(Color(nsColor: .windowBackgroundColor).opacity(0.6))
+
+            Divider()
+
+            VStack(spacing: 0) {
+                header(for: current)
+                Divider()
+                ZStack {
+                    if controller.status == .connected, controller.hasState {
+                        detail(for: current)
+                            .id(current)
+                            .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 8)), removal: .opacity))
+                    } else {
+                        ConnectionStateView()
+                            .transition(.opacity)
                     }
-                    .help("Read the current settings from the headphones (⌘R)")
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(.smooth(duration: 0.28), value: current)
+                .animation(.smooth(duration: 0.35), value: controller.status)
             }
+            .overlay(alignment: .bottom) { ErrorToast() }
         }
         .frame(minWidth: 760, minHeight: 520)
-        .overlay(alignment: .bottom) { ErrorToast() }
+        .ignoresSafeArea(.container, edges: .top)
+    }
+
+    private func header(for pane: Pane) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(pane.title)
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                if controller.status == .connected {
+                    Text(controller.deviceName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer()
+            Button {
+                controller.refresh()
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
+                    .labelStyle(.iconOnly)
+            }
+            .buttonStyle(.borderless)
+            .help("Read the current settings from the headphones (⌘R)")
+        }
+        .padding(.horizontal, 20)
+        .frame(minHeight: 50)
     }
 
     @ViewBuilder
@@ -104,6 +133,37 @@ struct MainView: View {
         case .connections: ConnectionsView()
         case .device: DeviceSettingsView()
         }
+    }
+}
+
+private struct SidebarButton: View {
+    let pane: Pane
+    let isSelected: Bool
+    let action: () -> Void
+    @ViewState private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: pane.symbol)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .frame(width: 17)
+                    .accessibilityHidden(true)
+                Text(pane.title)
+                    .fontWeight(isSelected ? .semibold : .regular)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background {
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(Color.primary.opacity(isSelected ? 0.12 : isHovered ? 0.06 : 0))
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -174,9 +234,7 @@ struct DeviceSwitcher: View {
     private var subtitle: String {
         switch controller.status {
         case .connected:
-            guard let s = controller.state else { return "Connected" }
-            if let r = s.right { return "L \(s.left.percent)%  ·  R \(r.percent)%" }
-            return "\(s.left.percent)%"
+            return controller.batterySummary
         case .connecting: return "Connecting…"
         case .idle: return "Disconnected"
         case .bluetoothOff: return "Bluetooth is off"
@@ -194,7 +252,7 @@ struct ConnectionStateView: View {
         switch controller.status {
         case .connecting(let name):
             VStack(spacing: 22) {
-                DeviceStage(mode: .transparency, isHeadphones: false)
+                DeviceStage(mode: .transparency, isHeadphones: false, isConnected: false)
                     .frame(width: 220, height: 220)
                 Text("Connecting to \(name)…").font(.title3).foregroundStyle(.secondary)
             }

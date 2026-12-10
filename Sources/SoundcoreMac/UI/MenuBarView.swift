@@ -111,7 +111,7 @@ struct MenuBarView: View {
                 Image(systemName: controller.state?.model.isHeadphones == true ? "headphones" : "earbuds")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.white)
-                    .contentTransition(.symbolEffect(.replace))
+                    .contentTransition(.opacity)
             }
             .animation(.smooth, value: mode)
             VStack(alignment: .leading, spacing: 1) {
@@ -179,7 +179,7 @@ struct AppSettingsView: View {
                 Toggle("Show in Dock", isOn: $showInDock)
                     .onChange(of: showInDock) { _, on in AppDelegate.shared.applyActivationPolicy(showInDock: on) }
                 Toggle("Show Battery Level in Menu Bar", isOn: $showBattery)
-                    .onChange(of: showBattery) { _, _ in AppDelegate.shared.updateStatusItem() }
+                    .onChange(of: showBattery) { _, on in AppDelegate.shared.setShowBatteryInMenuBar(on) }
             }
             Section {
                 Toggle("Low Battery Notifications", isOn: $notifications)

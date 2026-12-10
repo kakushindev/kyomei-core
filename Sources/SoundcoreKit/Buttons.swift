@@ -199,21 +199,101 @@ public struct ButtonStatus: Sendable, Equatable {
 }
 
 public struct ButtonState: Sendable, Equatable {
-    public var statuses: [ButtonStatus]
+    private static let empty = ButtonStatus(enabled: nil, action: .single(0))
+    private var slots: (s0: ButtonStatus, s1: ButtonStatus, s2: ButtonStatus, s3: ButtonStatus,
+                        s4: ButtonStatus, s5: ButtonStatus, s6: ButtonStatus, s7: ButtonStatus) = (empty, empty, empty, empty, empty, empty, empty, empty)
+    private var count: UInt8 = 0
+    private var overflow: [ButtonStatus]?
+
+    init(statuses: [ButtonStatus]) {
+        self.statuses = statuses
+    }
+
+    private init() {}
+
+    public var statuses: [ButtonStatus] {
+        get {
+            if let overflow { return overflow }
+            return (0..<Int(count)).map { self[$0] }
+        }
+        set {
+            if newValue.count <= 8 {
+                overflow = nil
+                count = UInt8(newValue.count)
+                for i in newValue.indices { self[i] = newValue[i] }
+            } else {
+                overflow = newValue
+                count = 0
+            }
+        }
+    }
+
+    private var statusCount: Int { overflow?.count ?? Int(count) }
+
+    private subscript(_ i: Int) -> ButtonStatus {
+        get {
+            if let overflow { return overflow[i] }
+            precondition(i >= 0 && i < Int(count))
+            return switch i {
+            case 0: slots.s0
+            case 1: slots.s1
+            case 2: slots.s2
+            case 3: slots.s3
+            case 4: slots.s4
+            case 5: slots.s5
+            case 6: slots.s6
+            default: slots.s7
+            }
+        }
+        set {
+            if overflow != nil {
+                overflow![i] = newValue
+                return
+            }
+            precondition(i >= 0 && i < Int(count))
+            switch i {
+            case 0: slots.s0 = newValue
+            case 1: slots.s1 = newValue
+            case 2: slots.s2 = newValue
+            case 3: slots.s3 = newValue
+            case 4: slots.s4 = newValue
+            case 5: slots.s5 = newValue
+            case 6: slots.s6 = newValue
+            default: slots.s7 = newValue
+            }
+        }
+    }
+
+    public static func == (lhs: ButtonState, rhs: ButtonState) -> Bool {
+        let count = lhs.statusCount
+        guard count == rhs.statusCount else { return false }
+        for i in 0..<count where lhs[i] != rhs[i] { return false }
+        return true
+    }
 
     static func read(_ r: inout ByteReader, spec: ButtonSpec) throws -> ButtonState {
-        var statuses: [ButtonStatus] = []
-        statuses.reserveCapacity(spec.order.count)
-        for (enabledFlag, actionKind) in spec.readPlan {
-            statuses.append(try ButtonStatus.read(&r, enabledFlag: enabledFlag, actionKind: actionKind))
+        var result = ButtonState()
+        if spec.readPlan.count > 8 {
+            result.overflow = []
+            result.overflow!.reserveCapacity(spec.readPlan.count)
+        } else {
+            result.count = UInt8(spec.readPlan.count)
         }
-        guard statuses.count == spec.order.count else { throw ParseError.invalid("button settings") }
-        return ButtonState(statuses: statuses)
+        for (i, plan) in spec.readPlan.enumerated() {
+            let status = try ButtonStatus.read(&r, enabledFlag: plan.0, actionKind: plan.1)
+            if result.overflow != nil {
+                result.overflow!.append(status)
+            } else {
+                result[i] = status
+            }
+        }
+        guard spec.readPlan.count == spec.order.count else { throw ParseError.invalid("button settings") }
+        return result
     }
 
     public func action(_ key: ButtonKey, spec: ButtonSpec, tws: TwsStatus) -> ButtonAction? {
         guard let i = spec.keyIndex(key) else { return nil }
-        let status = statuses[i]
+        let status = self[i]
         let id: UInt8? = spec.ignoreEnabledFlag
             ? status.action.current(tws)
             : (status.isEnabled(tws) ? status.action.current(tws) : nil)
@@ -225,7 +305,7 @@ public struct ButtonState: Sendable, Equatable {
     /// disable rules.
     public func setting(_ key: ButtonKey, to action: ButtonAction?, spec: ButtonSpec, tws: TwsStatus) -> ButtonState {
         guard let i = spec.keyIndex(key), let s = spec.settings(for: key.press) else { return self }
-        var next = statuses
+        var next = self
         let actionID: UInt8? = spec.ignoreEnabledFlag ? (action?.rawValue ?? ButtonStatus.disabled) : action?.rawValue
         switch s.disableMode {
         case .notDisablable:
@@ -246,28 +326,46 @@ public struct ButtonState: Sendable, Equatable {
                 }
             }
         }
-        return ButtonState(statuses: next)
+        return next
     }
 
     /// Packets that turn `self` into `target`.
     public func packets(to target: ButtonState, spec: ButtonSpec) -> [Packet] {
-        var packets: [Packet] = []
-        var firstChange: Int?
-        for (i, (current, wanted)) in zip(statuses, target.statuses).enumerated() where current != wanted {
-            if spec.supportsSetAll {
-                if firstChange != nil {
-                    var body: [UInt8] = []
-                    body.reserveCapacity(target.statuses.count * 2)
-                    for status in target.statuses { status.appendBytes(to: &body) }
-                    return [Packet(Command(0x04, 0x84), body)]
-                }
-                firstChange = i
-            } else {
-                appendChange(at: i, from: current, to: wanted, spec: spec, packets: &packets)
+        let end = min(statusCount, target.statusCount)
+        var first = 0
+        while first < end && self[first] == target[first] { first += 1 }
+        guard first < end else { return [] }
+
+        var second = first + 1
+        while second < end && self[second] == target[second] { second += 1 }
+        if second == end {
+            let key = spec.order[first]
+            guard let settings = spec.settings(for: key.press) else { return [] }
+            let current = self[first]
+            let wanted = target[first]
+            let enabled = current.enabled == wanted.enabled ? nil : wanted.enabled
+            if current.action != wanted.action {
+                let action = Packet(Commands.setButton, [key.side.rawValue, settings.buttonID, wanted.action.byte])
+                guard let enabled else { return [action] }
+                return [action, Packet(Command(0x04, 0x83), [key.side.rawValue, settings.buttonID, enabled.byte])]
             }
+            if let enabled {
+                return [Packet(Command(0x04, 0x83), [key.side.rawValue, settings.buttonID, enabled.byte])]
+            }
+            return []
         }
-        if let i = firstChange {
-            appendChange(at: i, from: statuses[i], to: target.statuses[i], spec: spec, packets: &packets)
+
+        if spec.supportsSetAll {
+            var body: [UInt8] = []
+            body.reserveCapacity(target.statusCount * 2)
+            for i in 0..<target.statusCount { target[i].appendBytes(to: &body) }
+            return [Packet(Command(0x04, 0x84), body)]
+        }
+
+        var packets: [Packet] = []
+        appendChange(at: first, from: self[first], to: target[first], spec: spec, packets: &packets)
+        for i in second..<end where self[i] != target[i] {
+            appendChange(at: i, from: self[i], to: target[i], spec: spec, packets: &packets)
         }
         return packets
     }

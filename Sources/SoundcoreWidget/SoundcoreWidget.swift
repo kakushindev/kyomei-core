@@ -51,9 +51,29 @@ struct BatteryWidget: Widget {
 private enum Mode: UInt8, CaseIterable {
     case noiseCanceling = 0, transparency = 1, normal = 2
 
-    var title: String { ["Noise Cancelling", "Transparency", "Normal"][Int(rawValue)] }
-    var shortTitle: String { ["ANC", "Aware", "Off"][Int(rawValue)] }
-    var symbol: String { ["waveform.badge.minus", "ear.and.waveform", "speaker.wave.2"][Int(rawValue)] }
+    var title: String {
+        switch self {
+        case .noiseCanceling: "Noise Cancelling"
+        case .transparency: "Transparency"
+        case .normal: "Normal"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .noiseCanceling: "ANC"
+        case .transparency: "Aware"
+        case .normal: "Off"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .noiseCanceling: "waveform.badge.minus"
+        case .transparency: "ear.and.waveform"
+        case .normal: "speaker.wave.2"
+        }
+    }
 }
 
 /// Follows the system's widget styling: the background is left to macOS (glass on the desktop),

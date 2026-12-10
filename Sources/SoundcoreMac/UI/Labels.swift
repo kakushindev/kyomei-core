@@ -231,8 +231,9 @@ func formatFrequency(_ hz: Int) -> String {
 }
 
 func formatDecibels(_ tenths: Int16) -> String {
-    let db = Double(tenths) / 10
-    return (db > 0 ? "+" : "") + String(format: "%.1f", db)
+    let magnitude = abs(Int(tenths))
+    let sign = tenths < 0 ? "-" : tenths > 0 ? "+" : ""
+    return "\(sign)\(magnitude / 10).\(magnitude % 10)"
 }
 
 let equalizerFrequencies = [100, 200, 400, 800, 1600, 3200, 6400, 12800]

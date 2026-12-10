@@ -76,6 +76,7 @@ public enum LevelStyle: Sendable, Equatable {
 
 public struct SoundModeSpec: Sendable {
     public let ambientModes: [AmbientSoundMode]
+    public let ambientModeRawValues: [UInt8]
     public let noiseCancelingModes: [NoiseCancelingMode]
     public let manualLevel: LevelStyle?
     public let adaptiveLevel: LevelStyle?
@@ -102,6 +103,34 @@ public struct SoundModeSpec: Sendable {
         case firstGeneration
         /// Fields that may only change while a parent field has given values.
         case migration([MigrationField])
+    }
+
+    init(
+        ambientModes: [AmbientSoundMode], noiseCancelingModes: [NoiseCancelingMode],
+        manualLevel: LevelStyle?, adaptiveLevel: LevelStyle?, customLevel: ClosedRange<UInt8>?,
+        transparencyModes: [TransparencyMode], manualTransparency: ClosedRange<UInt8>?,
+        multiSceneModes: [MultiSceneMode], transportationModes: [TransportationMode],
+        windNoise: Bool, windNoiseDetection: Bool, environmentDetection: Bool, realTimeAdaptive: Bool,
+        adaptiveSensitivity: ClosedRange<UInt8>?, size: Int, codec: SoundModeCodec, transition: Transition
+    ) {
+        self.ambientModes = ambientModes
+        ambientModeRawValues = ambientModes.map(\.rawValue)
+        self.noiseCancelingModes = noiseCancelingModes
+        self.manualLevel = manualLevel
+        self.adaptiveLevel = adaptiveLevel
+        self.customLevel = customLevel
+        self.transparencyModes = transparencyModes
+        self.manualTransparency = manualTransparency
+        self.multiSceneModes = multiSceneModes
+        self.transportationModes = transportationModes
+        self.windNoise = windNoise
+        self.windNoiseDetection = windNoiseDetection
+        self.environmentDetection = environmentDetection
+        self.realTimeAdaptive = realTimeAdaptive
+        self.adaptiveSensitivity = adaptiveSensitivity
+        self.size = size
+        self.codec = codec
+        self.transition = transition
     }
 
     public func decode(body: [UInt8]) throws -> SoundModes {
@@ -132,8 +161,7 @@ public struct SoundModeSpec: Sendable {
             if needsNoiseCanceling { packets.append(Commands.soundModes(codec.encode(target))) }
             return packets
         case .migration(let fields):
-            let steps = MigrationPlanner(fields: fields, codec: codec).path(from: current, to: target)
-            return steps.map { Commands.soundModes(codec.encode($0)) }
+            return MigrationPlanner(fields: fields, codec: codec).packets(from: current, to: target)
         }
     }
 }
@@ -207,58 +235,84 @@ struct MigrationPlanner {
     }
 
     func path(from current: SoundModes, to target: SoundModes) -> [SoundModes] {
+        plan(from: current, to: target) { $0 }
+    }
+
+    func packets(from current: SoundModes, to target: SoundModes) -> [Packet] {
+        plan(from: current, to: target) { Commands.soundModes(codec.encode($0)) }
+    }
+
+    private func plan<Step>(from current: SoundModes, to target: SoundModes,
+                            makeStep: (SoundModes) -> Step) -> [Step] {
+        guard current != target else { return [] }
         let start = packed(current)
         let goal = packed(target)
-        guard start != goal else { return current == target ? [] : [target] }
-
-        // Flat open-addressed hash table (slot -> queue index, -1 = empty) avoids Dictionary SipHash.
-        var tableMask = 63
-        var table = [Int32](repeating: -1, count: tableMask + 1)
-        var queueState: [UInt64] = []
-        var queueParent: [Int32] = []
-        queueState.reserveCapacity(32)
-        queueParent.reserveCapacity(32)
-
-        @inline(__always)
-        func slotIndex(_ key: UInt64, _ mask: Int) -> Int {
-            Int(truncatingIfNeeded: (key &* 0x9E37_79B9_7F4A_7C15) >> 52) & mask
+        let diff = start ^ goal
+        guard diff != 0 else { return [makeStep(target)] }
+        let lane = diff.trailingZeroBitCount / 8
+        if diff >> (lane * 8) <= 0xFF, canChange(lane, in: start) {
+            return [makeStep(target)]
         }
 
-        func insertIfNew(_ key: UInt64, parent: Int32) -> Int32? {
-            if (queueState.count &+ 1) &* 2 > table.count {
-                let newCount = table.count &* 2
-                let newMask = newCount &- 1
-                var newTable = [Int32](repeating: -1, count: newCount)
-                for idx in 0..<queueState.count {
-                    var s = slotIndex(queueState[idx], newMask)
-                    while newTable[s] != -1 { s = (s &+ 1) & newMask }
-                    newTable[s] = Int32(idx)
+        return searchSteps(from: start, to: goal, target: target, makeStep: makeStep)
+    }
+
+    @inline(never)
+    private func searchSteps<Step>(from start: UInt64, to goal: UInt64, target: SoundModes,
+                                   makeStep: (SoundModes) -> Step) -> [Step] {
+        withUnsafeTemporaryAllocation(of: Int32.self, capacity: 256) { table in
+            withUnsafeTemporaryAllocation(of: UInt64.self, capacity: 128) { states in
+                withUnsafeTemporaryAllocation(of: Int32.self, capacity: 128) { parents in
+                    var queue = MigrationQueue(table: table.baseAddress!, states: states.baseAddress!,
+                                               parents: parents.baseAddress!, capacity: states.count)
+                    defer { queue.releaseHeapStorage() }
+                    let goalIndex = search(from: start, to: goal, queue: &queue)
+                    guard goalIndex >= 0 else { return [makeStep(target)] }
+
+                    var length = 0
+                    var index = goalIndex
+                    while index > 0 {
+                        length += 1
+                        index = Int(queue.parents[index])
+                    }
+
+                    var steps: [Step] = []
+                    steps.reserveCapacity(length)
+                    index = goalIndex
+                    while index > 0 {
+                        let node = queue.states[index]
+                        var modes = target
+                        for i in fields.indices {
+                            fields[i].set(Self.value(in: node, at: i), in: &modes, codec: codec)
+                        }
+                        steps.append(makeStep(modes))
+                        index = Int(queue.parents[index])
+                    }
+                    steps.reverse()
+                    return steps
                 }
-                table = newTable
-                tableMask = newMask
-            }
-            var s = slotIndex(key, tableMask)
-            while true {
-                let existing = table[s]
-                if existing == -1 {
-                    let newIndex = Int32(queueState.count)
-                    table[s] = newIndex
-                    queueState.append(key)
-                    queueParent.append(parent)
-                    return newIndex
-                }
-                if queueState[Int(existing)] == key { return nil }
-                s = (s &+ 1) & tableMask
             }
         }
+    }
 
-        _ = insertIfNew(start, parent: -1)
+    private func canChange(_ lane: Int, in state: UInt64) -> Bool {
+        var index = lane
+        while let parent = fields[index].parent {
+            let parentIndex = Int(parent)
+            guard parentIndex < index,
+                  fields[index].parentValues & (1 << Self.value(in: state, at: parentIndex)) != 0 else { return false }
+            index = parentIndex
+        }
+        return true
+    }
+
+    private func search(from start: UInt64, to goal: UInt64, queue: inout MigrationQueue) -> Int {
+        _ = queue.insertIfNew(start, parent: -1)
         var head = 0
-        var goalIndex: Int32 = -1
         let fieldCount = fields.count
 
-        outer: while head < queueState.count {
-            let state = queueState[head]
+        while head < queue.count {
+            let state = queue.states[head]
             let parentIdx = Int32(head)
 
             // A child can change only if its parent is editable and has an allowed value.
@@ -276,9 +330,8 @@ struct MigrationPlanner {
                         while allowed != 0 {
                             let value = UInt8(allowed.trailingZeroBitCount)
                             let next = (state & pClear) | (UInt64(value) << pShift)
-                            if next != state, let idx = insertIfNew(next, parent: parentIdx), next == goal {
-                                goalIndex = idx
-                                break outer
+                            if next != state, let idx = queue.insertIfNew(next, parent: parentIdx), next == goal {
+                                return idx
                             }
                             allowed &= allowed &- 1
                         }
@@ -289,29 +342,13 @@ struct MigrationPlanner {
                 let shift = i &* 8
                 let gVal = Self.value(in: goal, at: i)
                 let next = (state & ~(UInt64(0xFF) << shift)) | (UInt64(gVal) << shift)
-                if next != state, let idx = insertIfNew(next, parent: parentIdx), next == goal {
-                    goalIndex = idx
-                    break outer
+                if next != state, let idx = queue.insertIfNew(next, parent: parentIdx), next == goal {
+                    return idx
                 }
             }
             head &+= 1
         }
-        guard goalIndex != -1 else { return [target] }
-
-        var steps: [SoundModes] = []
-        steps.reserveCapacity(4)
-        var idx = Int(goalIndex)
-        while idx > 0 {
-            let node = queueState[idx]
-            var modes = target
-            for i in 0..<fieldCount {
-                fields[i].set(Self.value(in: node, at: i), in: &modes, codec: codec)
-            }
-            steps.append(modes)
-            idx = Int(queueParent[idx])
-        }
-        steps.reverse()
-        return steps
+        return -1
     }
 
     private func packed(_ modes: SoundModes) -> UInt64 {
@@ -324,6 +361,76 @@ struct MigrationPlanner {
 
     private static func value(in state: UInt64, at index: Int) -> UInt8 {
         UInt8(truncatingIfNeeded: state >> (index * 8))
+    }
+}
+
+private struct MigrationQueue {
+    private var table: UnsafeMutablePointer<Int32>
+    private(set) var states: UnsafeMutablePointer<UInt64>
+    private(set) var parents: UnsafeMutablePointer<Int32>
+    private(set) var count = 0
+    private var capacity: Int
+    private var ownsStorage = false
+
+    init(table: UnsafeMutablePointer<Int32>, states: UnsafeMutablePointer<UInt64>,
+         parents: UnsafeMutablePointer<Int32>, capacity: Int) {
+        self.table = table
+        self.states = states
+        self.parents = parents
+        self.capacity = capacity
+        memset(table, -1, 2 * capacity * MemoryLayout<Int32>.stride)
+    }
+
+    func releaseHeapStorage() {
+        guard ownsStorage else { return }
+        table.deallocate()
+        states.deallocate()
+        parents.deallocate()
+    }
+
+    private func slotIndex(_ key: UInt64, mask: Int) -> Int {
+        Int(truncatingIfNeeded: (key &* 0x9E37_79B9_7F4A_7C15) >> mask.leadingZeroBitCount) & mask
+    }
+
+    mutating func insertIfNew(_ key: UInt64, parent: Int32) -> Int? {
+        let mask = 2 * capacity - 1
+        var slot = slotIndex(key, mask: mask)
+        while table[slot] != -1 {
+            if states[Int(table[slot])] == key { return nil }
+            slot = (slot + 1) & mask
+        }
+        if count == capacity {
+            grow()
+            return insertIfNew(key, parent: parent)
+        }
+        let index = count
+        table[slot] = Int32(index)
+        states[index] = key
+        parents[index] = parent
+        count += 1
+        return index
+    }
+
+    private mutating func grow() {
+        let newCapacity = 2 * capacity
+        let newTable = UnsafeMutablePointer<Int32>.allocate(capacity: 2 * newCapacity)
+        let newStates = UnsafeMutablePointer<UInt64>.allocate(capacity: newCapacity)
+        let newParents = UnsafeMutablePointer<Int32>.allocate(capacity: newCapacity)
+        memset(newTable, -1, 2 * newCapacity * MemoryLayout<Int32>.stride)
+        newStates.initialize(from: states, count: count)
+        newParents.initialize(from: parents, count: count)
+        let newMask = 2 * newCapacity - 1
+        for i in 0..<count {
+            var slot = slotIndex(states[i], mask: newMask)
+            while newTable[slot] != -1 { slot = (slot + 1) & newMask }
+            newTable[slot] = Int32(i)
+        }
+        releaseHeapStorage()
+        table = newTable
+        states = newStates
+        parents = newParents
+        capacity = newCapacity
+        ownsStorage = true
     }
 }
 
@@ -422,35 +529,61 @@ enum SoundModeCodec: UInt8, Sendable {
     }
 
     func encode(_ m: SoundModes) -> [UInt8] {
+        let count: Int
         switch self {
-        case .firstGeneration:
-            [m.ambient.rawValue, ncByte(m.noiseCanceling),
-             m.transparency == .vocal ? 1 : 0, m.customLevel]
-        case .d1202:
-            [m.ambient.rawValue, (min(5, max(1, m.manualLevel)) << 4) | m.adaptiveLevel,
-             m.transparency == .vocal ? 1 : 0, ncByte(m.noiseCanceling), m.windByte, 0,
-             m.multiScene.rawValue, m.realTimeAdaptive ? 1 : 0]
-        case .a3959:
-            [m.ambient.rawValue, (m.manualLevel << 4) | m.adaptiveLevel, m.ambient.rawValue,
-             ncByte(m.noiseCanceling), m.windByte, m.adaptiveSensitivity, m.multiScene.rawValue]
-        case .a3947:
-            [m.ambient.rawValue, (m.manualLevel << 4) | m.adaptiveLevel, m.transparency == .vocal ? 1 : 0,
-             ncByte(m.noiseCanceling), m.windByte, m.environmentDetection ? 1 : 0, m.transportation.rawValue]
-        case .a3957:
-            [m.ambient.rawValue, (m.manualLevel << 4) | m.adaptiveLevel, m.transparency == .vocal ? 1 : 0,
-             ncByte(m.noiseCanceling), m.windByte, m.adaptiveSensitivity, m.transportation == .car ? 3 : 0]
-        case .a3955:
-            [m.ambient.rawValue, (m.manualLevel << 4) | m.adaptiveLevel, m.transparency == .vocal ? 1 : 0,
-             ncByte(m.noiseCanceling), m.windByte, m.adaptiveSensitivity, m.multiScene.rawValue]
-        case .a3936:
-            [m.ambient.rawValue, (m.manualLevel << 4) | m.adaptiveLevel, m.transparency == .vocal ? 1 : 0,
-             ncByte(m.noiseCanceling), m.windByte, m.adaptiveSensitivity]
-        case .a3040:
-            [m.ambient.rawValue, (m.manualLevel << 4) | m.adaptiveLevel, m.transparency == .manual ? 1 : 0,
-             ncByte(m.noiseCanceling), m.windNoiseSuppression ? 1 : 0, m.manualTransparencyLevel]
-        case .a3035:
-            [m.ambient.rawValue, (m.manualLevel << 4) | m.adaptiveLevel, m.ambient.rawValue,
-             ncByte(m.noiseCanceling), m.windNoiseSuppression ? 1 : 0, m.manualTransparencyLevel]
+        case .firstGeneration: count = 4
+        case .a3936, .a3040, .a3035: count = 6
+        case .a3959, .a3947, .a3957, .a3955: count = 7
+        case .d1202: count = 8
+        }
+        return Array(unsafeUninitializedCapacity: count) { buffer, initializedCount in
+            let out = buffer.baseAddress!
+            let ambient = m.ambient.rawValue
+            let vocal: UInt8 = m.transparency == .vocal ? 1 : 0
+            out[0] = ambient
+            if self == .firstGeneration {
+                out[1] = ncByte(m.noiseCanceling)
+                out[2] = vocal
+                out[3] = m.customLevel
+            } else {
+                let manual = self == .d1202 ? min(5, max(1, m.manualLevel)) : m.manualLevel
+                out[1] = (manual << 4) | m.adaptiveLevel
+                out[3] = ncByte(m.noiseCanceling)
+                switch self {
+                case .firstGeneration:
+                    break
+                case .d1202:
+                    out[2] = vocal
+                    out[4] = m.windByte
+                    out[5] = 0
+                    out[6] = m.multiScene.rawValue
+                    out[7] = m.realTimeAdaptive ? 1 : 0
+                case .a3959:
+                    out[2] = ambient
+                    out[4] = m.windByte
+                    out[5] = m.adaptiveSensitivity
+                    out[6] = m.multiScene.rawValue
+                case .a3947:
+                    out[2] = vocal
+                    out[4] = m.windByte
+                    out[5] = m.environmentDetection ? 1 : 0
+                    out[6] = m.transportation.rawValue
+                case .a3957, .a3955, .a3936:
+                    out[2] = vocal
+                    out[4] = m.windByte
+                    out[5] = m.adaptiveSensitivity
+                    if self == .a3957 {
+                        out[6] = m.transportation == .car ? 3 : 0
+                    } else if self == .a3955 {
+                        out[6] = m.multiScene.rawValue
+                    }
+                case .a3040, .a3035:
+                    out[2] = self == .a3035 ? ambient : (m.transparency == .manual ? 1 : 0)
+                    out[4] = m.windNoiseSuppression ? 1 : 0
+                    out[5] = m.manualTransparencyLevel
+                }
+            }
+            initializedCount = count
         }
     }
 

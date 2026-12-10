@@ -15,13 +15,20 @@ final class CustomEqualizerStore {
         var bands: [Int16]
     }
 
-    private(set) var profiles: [Profile] = []
     private let key = "customEqualizerProfiles"
 
-    init() {
-        if let data = UserDefaults.standard.data(forKey: key),
-           let decoded = try? JSONDecoder().decode([Profile].self, from: data) {
-            profiles = decoded
+    @ObservationIgnored private lazy var storedProfiles: [Profile] = {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return [] }
+        return (try? JSONDecoder().decode([Profile].self, from: data)) ?? []
+    }()
+
+    private(set) var profiles: [Profile] {
+        get {
+            access(keyPath: \.profiles)
+            return storedProfiles
+        }
+        set {
+            withMutation(keyPath: \.profiles) { storedProfiles = newValue }
         }
     }
 
@@ -107,7 +114,7 @@ final class WidgetBridge {
             deviceName: name, isConnected: state != nil, isHeadphones: state?.model.isHeadphones ?? false,
             left: level(state?.left), right: level(state?.right), caseLevel: level(state?.caseBattery),
             ambientMode: state?.soundModes?.ambient.rawValue,
-            availableModes: profile?.soundModes?.ambientModes.map(\.rawValue) ?? [],
+            availableModes: profile?.soundModes?.ambientModeRawValues ?? [],
             equalizerName: equalizerName, updated: .distantPast)
         if state == nil, let previous = pending ?? saving ?? last {
             // Keep the last known levels so the widget can show them greyed out.

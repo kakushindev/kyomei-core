@@ -32,22 +32,39 @@ if [[ ! "$VERSION" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]]; then
   exit 1
 fi
 
-ARCH_FLAGS=()
-for arch in $ARCHS; do ARCH_FLAGS+=(--arch "$arch"); done
-
 echo "▸ Compiling $DISPLAY_NAME $VERSION ($BUILD_NUMBER) for ${ARCHS[*]}…"
-swift build -c release $ARCH_FLAGS -Xlinker -dead_strip --product SoundcoreMac
-swift build -c release $ARCH_FLAGS -Xlinker -dead_strip --product SoundcoreWidget
-BIN_DIR="$(swift build -c release $ARCH_FLAGS --show-bin-path)"
+APP_BINARIES=()
+WIDGET_BINARIES=()
+for arch in $ARCHS; do
+  lto=llvm-thin
+  # Intel ThinLTO fails to assemble Swift metadata subtraction relocations.
+  if [[ "$arch" == x86_64 ]]; then lto=llvm-full; fi
+  # Emit bitcode at the .o paths SwiftPM gives the linker.
+  RELEASE_FLAGS=(-c release --arch "$arch" -Xswiftc -cross-module-optimization
+    -Xswiftc -Xfrontend -Xswiftc -emit-bc -Xswiftc -Xfrontend -Xswiftc "-lto=$lto"
+    -Xlinker -dead_strip)
+  APP_SCRATCH="$BUILD_DIR/swift-app-$arch"
+  WIDGET_SCRATCH="$BUILD_DIR/swift-widget-$arch"
+
+  swift build $RELEASE_FLAGS --scratch-path "$APP_SCRATCH" -Xlinker -exported_symbol -Xlinker _main --product SoundcoreMac
+  swift build $RELEASE_FLAGS --scratch-path "$WIDGET_SCRATCH" -Xswiftc -Osize --product SoundcoreWidget
+  APP_BINARIES+=("$(swift build $RELEASE_FLAGS --scratch-path "$APP_SCRATCH" --show-bin-path)/SoundcoreMac")
+  WIDGET_BINARIES+=("$(swift build $RELEASE_FLAGS --scratch-path "$WIDGET_SCRATCH" --show-bin-path)/SoundcoreWidget")
+done
 
 echo "▸ Assembling $APP_NAME.app…"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APPEX/Contents/MacOS"
-cp "$BIN_DIR/SoundcoreMac" "$APP/Contents/MacOS/$APP_NAME"
-cp "$BIN_DIR/SoundcoreWidget" "$APPEX/Contents/MacOS/KyomeiWidget"
+if (( ${#ARCHS} == 1 )); then
+  cp "$APP_BINARIES[1]" "$APP/Contents/MacOS/$APP_NAME"
+  cp "$WIDGET_BINARIES[1]" "$APPEX/Contents/MacOS/KyomeiWidget"
+else
+  lipo -create "${APP_BINARIES[@]}" -output "$APP/Contents/MacOS/$APP_NAME"
+  lipo -create "${WIDGET_BINARIES[@]}" -output "$APPEX/Contents/MacOS/KyomeiWidget"
+fi
 
 ICONSET="$BUILD_DIR/AppIcon.iconset"
-if [[ ! -f "$BUILD_DIR/AppIcon.icns" || scripts/make-icon.swift -nt "$BUILD_DIR/AppIcon.icns" ]]; then
+if [[ ! -f "$BUILD_DIR/AppIcon.icns" || scripts/make-icon.swift -nt "$BUILD_DIR/AppIcon.icns" || "$ROOT/scripts/build-app.sh" -nt "$BUILD_DIR/AppIcon.icns" ]]; then
   echo "▸ Rendering icon…"
   rm -rf "$ICONSET" && mkdir -p "$ICONSET"
   swift scripts/make-icon.swift "$BUILD_DIR/icon-1024.png"
@@ -55,6 +72,38 @@ if [[ ! -f "$BUILD_DIR/AppIcon.icns" || scripts/make-icon.swift -nt "$BUILD_DIR/
     sips -z $s $s "$BUILD_DIR/icon-1024.png" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
     sips -z $((s * 2)) $((s * 2)) "$BUILD_DIR/icon-1024.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
   done
+  if command -v python3 >/dev/null && python3 -c 'import zlib' 2>/dev/null; then
+    python3 - "$ICONSET" <<'PYTHON'
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+for path in Path(sys.argv[1]).glob("*.png"):
+    png = path.read_bytes()
+    signature = png[:8]
+    offset = 8
+    chunks = []
+    image_data = bytearray()
+    while offset < len(png):
+        length, kind = struct.unpack_from(">I4s", png, offset)
+        end = offset + length + 12
+        if kind == b"IDAT":
+            if not image_data:
+                chunks.append(None)
+            image_data.extend(png[offset + 8:end - 4])
+        else:
+            chunks.append(png[offset:end])
+        offset = end
+
+    data = zlib.compress(zlib.decompress(image_data), level=9)
+    idat = b"IDAT" + data
+    replacement = struct.pack(">I", len(data)) + idat + struct.pack(">I", zlib.crc32(idat))
+    optimized = signature + b"".join(replacement if chunk is None else chunk for chunk in chunks)
+    if len(optimized) < len(png):
+        path.write_bytes(optimized)
+PYTHON
+  fi
   iconutil -c icns "$ICONSET" -o "$BUILD_DIR/AppIcon.icns"
 fi
 cp "$BUILD_DIR/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
@@ -131,9 +180,9 @@ PLIST
 
 echo "▸ Generating dSYMs and stripping binaries…"
 mkdir -p "$BUILD_DIR/dSYMs"
-dsymutil "$APP/Contents/MacOS/$APP_NAME" -o "$BUILD_DIR/dSYMs/$APP_NAME.app.dSYM" 2>/dev/null || true
-dsymutil "$APPEX/Contents/MacOS/KyomeiWidget" -o "$BUILD_DIR/dSYMs/KyomeiWidget.appex.dSYM" 2>/dev/null || true
-strip -x "$APP/Contents/MacOS/$APP_NAME"
+dsymutil "$APP/Contents/MacOS/$APP_NAME" -o "$BUILD_DIR/dSYMs/$APP_NAME.app.dSYM"
+dsymutil "$APPEX/Contents/MacOS/KyomeiWidget" -o "$BUILD_DIR/dSYMs/KyomeiWidget.appex.dSYM"
+strip "$APP/Contents/MacOS/$APP_NAME"
 strip -x "$APPEX/Contents/MacOS/KyomeiWidget"
 
 # Inside-out: the extension first (with its entitlements), then the app. No --deep, which

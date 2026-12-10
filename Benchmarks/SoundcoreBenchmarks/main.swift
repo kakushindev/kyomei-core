@@ -275,3 +275,26 @@ for r in results {
     print("\(pad(r.name, 30)) \(rpad(String(format: "%.1f", r.medianNs), 10)) \(rpad(String(format: "%.1f", r.minNs), 10)) \(rpad(String(format: "%.1f", r.p95Ns), 10))")
 }
 print("checksum=\(totalChecksum)")
+
+var a3947SingleStepGoal = a3947Start
+a3947SingleStepGoal.ambient = .noiseCanceling
+let round2Results = [
+    benchmark("StreamParser/Burst500_ZeroCopy", iterations: 200) {
+        var parser = PacketStreamParser()
+        var count = 0
+        var last: UInt8 = 0
+        parser.feed(burst500) { _, body in
+            count &+= 1
+            last = body.first ?? 0
+        }
+        return count &+ Int(last)
+    },
+    benchmark("SoundModes/SingleStep_A3947", iterations: 10_000) {
+        let packets = a3947SM.packets(from: a3947Start, to: a3947SingleStepGoal)
+        return packets.count &+ Int(packets.last?.body.first ?? 0)
+    },
+]
+print("\n--- Round 2 New APIs ---")
+for r in round2Results {
+    print("\(pad(r.name, 30)) \(rpad(String(format: "%.1f", r.medianNs), 10)) \(rpad(String(format: "%.1f", r.minNs), 10)) \(rpad(String(format: "%.1f", r.p95Ns), 10))")
+}

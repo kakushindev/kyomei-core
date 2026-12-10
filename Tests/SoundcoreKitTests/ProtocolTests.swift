@@ -836,3 +836,136 @@ func equalizerWritersProduceExactBytes(model: DeviceModel) throws {
     target.statuses[0].action = .tws(connected: 1, disconnected: 2)
     #expect(current.packets(to: target, spec: spec) == [Packet(Command(0x04, 0x84), [0x21, 0x10, 0x31])])
 }
+
+@Test func parserCallbackMatchesOwnedPacketsForBurstsSplitsAndCorruption() {
+    let frames = (0..<20).map { Packet(Commands.batteryLevelUpdate, [UInt8($0), 8]) }
+    let burst = frames.flatMap { $0.encoded(.inbound) }
+    let empty = Packet(Commands.state)
+    let trailing = empty.encoded(.inbound)
+    var corrupt = Packet(Commands.state, [0x88] + burst + [0x99]).encoded(.inbound)
+    corrupt[corrupt.count - 1] ^= 1
+
+    for chunks in [[burst, trailing], [Array(burst.prefix(4)), Array(burst.dropFirst(4)), trailing],
+                   [Array(corrupt.dropLast()), [corrupt.last!] + trailing]] {
+        var callbacks = PacketStreamParser()
+        var owned = PacketStreamParser()
+        var all: [Packet] = []
+        for (i, chunk) in chunks.enumerated() {
+            var received: [Packet] = []
+            let collect: (Command, UnsafeBufferPointer<UInt8>) -> Void = { command, body in
+                received.append(Packet(command, Array(body)))
+            }
+            if i.isMultiple(of: 2) {
+                callbacks.feed(chunk, onFrame: collect)
+            } else {
+                chunk.withUnsafeBytes { callbacks.feed($0, onFrame: collect) }
+            }
+            #expect(received == owned.feed(chunk))
+            all.append(contentsOf: received)
+        }
+        #expect(all == frames + [empty])
+    }
+}
+
+@Test func packetEncodesIdenticallyIntoCallerStorage() {
+    for packet in [Commands.requestState(), Packet(Commands.state, [UInt8](repeating: 0xFF, count: 300))] {
+        for direction in [Packet.Direction.inbound, .outbound] {
+            let expected = packet.encoded(direction)
+            let sentinel: UInt8 = 0xA5
+            var output = [UInt8](repeating: sentinel, count: expected.count + 2)
+            let count = output.withUnsafeMutableBufferPointer {
+                packet.encode(into: $0.baseAddress! + 1, direction: direction)
+            }
+            #expect(count == expected.count)
+            #expect(output == [sentinel] + expected + [sentinel])
+        }
+    }
+}
+
+@Test func deviceFlagMapTracksPresentFalseValuesAndRemovals() {
+    var flags: DeviceFlagMap = [.touchTone: false, .ldac: true]
+    #expect(flags.count == 2)
+    #expect(flags[.touchTone] == false)
+    #expect(flags[.gamingMode] == nil)
+    #expect(flags == [.ldac: true, .touchTone: false])
+    #expect(flags != [.ldac: true])
+
+    flags[.touchTone] = true
+    flags[.ldac] = nil
+    flags[.gamingMode] = false
+    #expect(flags.count == 2)
+    #expect(flags == [.gamingMode: false, .touchTone: true])
+    flags[.gamingMode] = nil
+    flags[.gamingMode] = nil
+    #expect(flags.count == 1)
+    #expect(flags == [.touchTone: true])
+}
+
+@Test func buttonInlineStateSupportsActionChangesAndArrayMutation() throws {
+    let spec = ButtonSpec.fourPress(ignoreEnabled: true)
+    let bytes: [UInt8] = [0x66, 0x33, 0x66, 0x33, 0x66, 0x33, 0x66, 0x33]
+    let current = try ByteReader.withBytes(bytes) { try ButtonState.read(&$0, spec: spec) }
+    #expect(current.statuses.count == 8)
+    #expect(current == ButtonState(statuses: current.statuses))
+    #expect(current.packets(to: current, spec: spec).isEmpty)
+
+    let key = ButtonKey(.right, .long)
+    let tws = TwsStatus(host: .right, isConnected: true)
+    #expect(current.action(key, spec: spec, tws: tws) == .nextSong)
+    let next = current.setting(key, to: .volumeUp, spec: spec, tws: tws)
+    var target = current
+    target.statuses[7].action = .tws(connected: 0, disconnected: 3)
+    #expect(next == target)
+    #expect(next.action(key, spec: spec, tws: tws) == .volumeUp)
+    #expect(current.packets(to: next, spec: spec) == [Packet(Commands.setButton, [1, 1, 0x30])])
+
+    let overflowSpec = ButtonSpec(order: spec.order + [key], presses: spec.presses,
+                                  ignoreEnabledFlag: true, supportsSetAll: false)
+    let overflow = try ByteReader.withBytes(bytes + [0x33]) { try ButtonState.read(&$0, spec: overflowSpec) }
+    var resized = overflow
+    #expect(overflow.statuses == current.statuses + [current.statuses[7]])
+    #expect(overflow.packets(to: next, spec: overflowSpec)
+            == [Packet(Commands.setButton, [1, 1, 0x30])])
+    resized.statuses.removeLast()
+    #expect(resized == current)
+}
+
+@Test func migrationUsesOneStepOnlyWhenEveryParentAllowsIt() {
+    let spec = SoundModeSpecs.a3947
+    var current = SoundModes()
+    current.ambient = .noiseCanceling
+    current.noiseCanceling = .manual
+    var target = current
+    target.manualLevel = 4
+    let direct = spec.packets(from: current, to: target)
+    #expect(direct.map(\.body) == [[0, 0x40, 0, 0, 0, 0, 0]])
+
+    current.ambient = .normal
+    target.ambient = .normal
+    #expect(spec.packets(from: current, to: target).map(\.body) ==
+        [[0, 0x10, 0, 0, 0, 0, 0], [0, 0x40, 0, 0, 0, 0, 0], [2, 0x40, 0, 0, 0, 0, 0]])
+}
+
+@Test func migrationPreservesFieldOrderWhenSearchOutgrowsStackStorage() {
+    let fields: [MigrationField] = [
+        .init(.ambient), .init(.noiseCanceling), .init(.manualLevel), .init(.adaptiveLevel),
+        .init(.vocalTransparency), .init(.transportation), .init(.wind), .init(.environmentDetection),
+    ]
+    let planner = MigrationPlanner(fields: fields, codec: .a3947)
+    let current = SoundModes()
+    var target = current
+    target.ambient = .noiseCanceling
+    target.noiseCanceling = .manual
+    target.manualLevel = 4
+    target.adaptiveLevel = 2
+    target.transparency = .vocal
+    target.transportation = .train
+    target.windNoiseSuppression = true
+    target.environmentDetection = true
+
+    #expect(planner.packets(from: current, to: target).map(\.body) == [
+        [0, 0x10, 0, 1, 0, 0, 0], [0, 0x10, 0, 0, 0, 0, 0], [0, 0x40, 0, 0, 0, 0, 0],
+        [0, 0x42, 0, 0, 0, 0, 0], [0, 0x42, 1, 0, 0, 0, 0], [0, 0x42, 1, 0, 0, 0, 1],
+        [0, 0x42, 1, 0, 1, 0, 1], [0, 0x42, 1, 0, 1, 1, 1],
+    ])
+}

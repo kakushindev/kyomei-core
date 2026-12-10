@@ -5,6 +5,14 @@ public struct EqualizerPreset: Sendable, Identifiable, Hashable {
     public let name: String
     /// Ten bands in tenths of a dB.
     public let bands: [Int16]
+    public let visibleBands: [Int16]
+
+    init(id: UInt16, name: String, bands: [Int16]) {
+        self.id = id
+        self.name = name
+        self.bands = bands
+        visibleBands = bands.count <= 8 ? bands : Array(bands.prefix(8))
+    }
 }
 
 public enum EqualizerPresets {
@@ -105,68 +113,65 @@ public struct EqualizerSpec: Sendable {
     }
 
     public func packet(presetID: UInt16, bands values: [Int16], state: EqualizerState) -> Packet {
+        let drcCount = max(8, values.count)
+        let eqCount = channels * values.count
+        let hearID = state.hearID
+
         switch writer {
         case .basic:
-            var body = presetBody(presetID, payloadCount: channels * values.count)
-            appendEQ(values, channels: channels, to: &body)
-            return Packet(Commands.setEqualizerBasic, body)
+            return makePacket(Commands.setEqualizerBasic, presetID: presetID, payloadCount: eqCount) { out in
+                out.equalizer(values, channels: channels)
+            }
 
         case .drc:
-            var body = presetBody(presetID, payloadCount: channels * (values.count + max(8, values.count)))
-            appendEQ(values, channels: channels, to: &body)
-            appendDRC(values, channels: channels, to: &body)
-            return Packet(Commands.setEqualizerDRC, body)
+            return makePacket(Commands.setEqualizerDRC, presetID: presetID, payloadCount: eqCount + channels * drcCount) { out in
+                out.equalizer(values, channels: channels)
+                out.drc(values, count: drcCount, channels: channels)
+            }
 
         case .customHearID(let force):
             let supports = state.ageRange != 0xFF || force
-            let hearID = state.hearID ?? HearID(channels: channels)
-            let hearIDCount = supports ? 2 + hearIDByteCount(hearID) : 2 * channels * bands
-            var body = presetBody(presetID, payloadCount: channels * (values.count + max(8, values.count)) + hearIDCount + 8)
-            if supports { hearID.appendMusicGenreBytes(to: &body) }
-            appendEQ(values, channels: channels, to: &body)
-            body.append(supports ? state.gender : 0xFF)
-            body.append(supports ? state.ageRange : 0xFF)
-            body.append(0)  // Disable HearID so the chosen EQ takes effect.
-            if supports {
-                hearID.appendVolumeBytes(bands: bands, to: &body)
-                hearID.appendTimeBytes(to: &body)
-                body.append(hearID.type)
-                hearID.appendCustomBytes(bands: bands, to: &body)
-            } else {
-                body.append(contentsOf: repeatElement(0xFF, count: channels * bands))
-                body.append(contentsOf: repeatElement(0, count: 4))
-                body.append(hearID.type)
-                body.append(contentsOf: repeatElement(0xFF, count: channels * bands))
+            let hearIDCount = supports
+                ? 2 + adjustmentCount(hearID?.volumeAdjustments) + adjustmentCount(hearID?.customVolumeAdjustments)
+                : 2 * channels * bands
+            let command = supports ? Commands.setEqualizerHearID : Command(0x03, 0x86)
+            return makePacket(command, presetID: presetID, payloadCount: eqCount + channels * drcCount + hearIDCount + 8) { out in
+                if supports { out.littleEndian(hearID?.musicGenre ?? 0) }
+                out.equalizer(values, channels: channels)
+                out.write(supports ? state.gender : 0xFF)
+                out.write(supports ? state.ageRange : 0xFF)
+                out.write(0)  // Disable HearID so the chosen EQ takes effect.
+                writeAdjustments(supports ? hearID?.volumeAdjustments : nil, to: &out)
+                out.timeAndType(hearID, includeTime: supports)
+                writeAdjustments(supports ? hearID?.customVolumeAdjustments : nil, to: &out)
+                out.drc(values, count: drcCount, channels: channels)
             }
-            appendDRC(values, channels: channels, to: &body)
-            return Packet(supports ? Commands.setEqualizerHearID : Command(0x03, 0x86), body)
 
         case .spaceQ45:
-            let hearID = state.hearID ?? HearID(channels: channels)
-            let volumeCount = encodedCount(hearID.volumeAdjustments)
-            let customCount = min(bands, encodedCount(hearID.customVolumeAdjustments))
-            let eqAndDRCCount = channels == 0 ? 2 * bands : values.count + max(8, values.count)
-            var body = presetBody(presetID, payloadCount: 11 + 2 * (eqAndDRCCount + customCount) + volumeCount)
-            hearID.appendMusicGenreBytes(to: &body)
-            if channels == 0 {
-                body.append(contentsOf: repeatElement(0xFF, count: 2 * bands))
-            } else {
-                appendEQ(values, channels: 2, to: &body)
+            let volumeCount = adjustmentCount(hearID?.volumeAdjustments)
+            let customCount = min(bands, adjustmentCount(hearID?.customVolumeAdjustments))
+            let eqAndDRCCount = channels == 0 ? 2 * bands : values.count + drcCount
+            let payloadCount = 11 + 2 * (eqAndDRCCount + customCount) + volumeCount
+            return makePacket(Commands.setEqualizerHearID, presetID: presetID, payloadCount: payloadCount) { out in
+                out.littleEndian(hearID?.musicGenre ?? 0)
+                if channels == 0 {
+                    out.fill(0xFF, count: 2 * bands)
+                } else {
+                    out.equalizer(values, channels: 2)
+                }
+                out.write(0)
+                out.write(1)
+                out.write(0)
+                writeAdjustments(hearID?.volumeAdjustments, to: &out)
+                out.timeAndType(hearID)
+                writeQ45Custom(hearID?.customVolumeAdjustments, count: customCount, to: &out)
+                if channels == 0 {
+                    out.fill(0xFF, count: 2 * bands)
+                } else {
+                    out.drc(values, count: drcCount, channels: 2)
+                }
+                out.write(0)
             }
-            body.append(0)
-            body.append(1)
-            body.append(0)
-            hearID.appendVolumeBytes(bands: bands, to: &body)
-            hearID.appendTimeBytes(to: &body)
-            body.append(hearID.type)
-            appendQ45Custom(hearID.customVolumeAdjustments, count: customCount, to: &body)
-            if channels == 0 {
-                body.append(contentsOf: repeatElement(0xFF, count: 2 * bands))
-            } else {
-                appendDRC(values, channels: 2, to: &body)
-            }
-            body.append(0)
-            return Packet(Commands.setEqualizerHearID, body)
 
         case .liberty4NC, .interleaved, .p40i, .spaceOne:
             let demographicByte: UInt8
@@ -184,104 +189,137 @@ public struct EqualizerSpec: Sendable {
                 (demographicByte, blankTail, interleaved, zeroDRCTail) = (0, false, false, true)
             }
 
-            let hearID = state.hearID ?? HearID(channels: channels)
-            let eqCount = channels * values.count
-            let tailCount = interleaved ? 2 * eqCount + 2 : channels * max(8, values.count) + 1
-            var body = presetBody(presetID, payloadCount: 10 + eqCount + hearIDByteCount(hearID) + tailCount)
-            hearID.appendMusicGenreBytes(to: &body)
-            let eqStart = body.count
-            appendEQ(values, channels: channels, to: &body)
-            body.append(demographicByte)
-            body.append(demographicByte)
-            body.append(0)
-            if blankTail {
-                appendChannelsWithBlankTail(hearID.volumeAdjustments, to: &body)
-            } else {
-                hearID.appendVolumeBytes(bands: bands, to: &body)
-            }
-            hearID.appendTimeBytes(to: &body)
-            body.append(hearID.type)
-            if blankTail {
-                appendChannelsWithBlankTail(hearID.customVolumeAdjustments, to: &body)
-            } else {
-                hearID.appendCustomBytes(bands: bands, to: &body)
-            }
-            if interleaved {
-                for i in eqStart..<(eqStart + eqCount) {
-                    body.append(body[i])
-                    body.append(0)
+            let tailCount = interleaved ? 2 * eqCount + 2 : channels * drcCount + 1
+            let hearIDCount = adjustmentCount(hearID?.volumeAdjustments) + adjustmentCount(hearID?.customVolumeAdjustments)
+            return makePacket(Commands.setEqualizerHearID, presetID: presetID, payloadCount: 10 + eqCount + hearIDCount + tailCount) { out in
+                out.littleEndian(hearID?.musicGenre ?? 0)
+                let eqStart = out.cursor
+                out.equalizer(values, channels: channels)
+                out.fill(demographicByte, count: 2)
+                out.write(0)
+                writeAdjustments(hearID?.volumeAdjustments, blankTail: blankTail, to: &out)
+                out.timeAndType(hearID)
+                writeAdjustments(hearID?.customVolumeAdjustments, blankTail: blankTail, to: &out)
+                if interleaved {
+                    for i in 0..<eqCount {
+                        out.write(eqStart[i])
+                        out.write(0)
+                    }
+                    out.write(0)
+                } else {
+                    out.drc(values, count: drcCount, channels: channels, zeroTenthBand: zeroDRCTail)
                 }
-                body.append(0)
-            } else {
-                appendDRC(values, channels: channels, zeroTenthBand: zeroDRCTail, to: &body)
-            }
-            body.append(0)
-            return Packet(Commands.setEqualizerHearID, body)
-        }
-    }
-
-    private func presetBody(_ id: UInt16, payloadCount: Int) -> [UInt8] {
-        var body: [UInt8] = []
-        body.reserveCapacity(2 + payloadCount)
-        body.append(UInt8(truncatingIfNeeded: id))
-        body.append(UInt8(id >> 8))
-        return body
-    }
-
-    private func appendEQ(_ values: [Int16], channels: Int, to body: inout [UInt8]) {
-        guard channels > 0 else { return }
-        let start = body.count
-        for value in values { body.append(Volume.byte(value)) }
-        repeatChannel(from: start, channels: channels, to: &body)
-    }
-
-    private func appendDRC(_ values: [Int16], channels: Int, zeroTenthBand: Bool = false, to body: inout [UInt8]) {
-        guard channels > 0 else { return }
-        let start = body.count
-        Volume.writeDRCBytes(values, bands: max(8, values.count), into: &body)
-        if zeroTenthBand, start + 9 < body.count { body[start + 9] = 0 }
-        repeatChannel(from: start, channels: channels, to: &body)
-    }
-
-    private func repeatChannel(from start: Int, channels: Int, to body: inout [UInt8]) {
-        let firstChannel = start..<body.count
-        for _ in 1..<channels {
-            for i in firstChannel { body.append(body[i]) }
-        }
-    }
-
-    private func encodedCount(_ adjustments: [[Int16]?]) -> Int {
-        adjustments.reduce(0) { $0 + ($1?.count ?? bands) }
-    }
-
-    private func hearIDByteCount(_ hearID: HearID) -> Int {
-        encodedCount(hearID.volumeAdjustments) + encodedCount(hearID.customVolumeAdjustments)
-    }
-
-    private func appendChannelsWithBlankTail(_ adjustments: [[Int16]?], to body: inout [UInt8]) {
-        for adjustment in adjustments {
-            if let adjustment {
-                for value in adjustment { body.append(Volume.byte(value)) }
-            } else {
-                body.append(contentsOf: repeatElement(0xFF, count: bands - 1))
-                body.append(0)
+                out.write(0)
             }
         }
     }
 
-    private func appendQ45Custom(_ adjustments: [[Int16]?], count: Int, to body: inout [UInt8]) {
-        let start = body.count
+    private func makePacket(_ command: Command, presetID: UInt16, payloadCount: Int,
+                            write: (inout EqualizerBodyWriter) -> Void) -> Packet {
+        let totalCount = 2 + payloadCount
+        let body = Array<UInt8>(unsafeUninitializedCapacity: totalCount) { buffer, initializedCount in
+            let start = buffer.baseAddress!
+            var out = EqualizerBodyWriter(cursor: start)
+            out.littleEndian(presetID)
+            write(&out)
+            assert(out.cursor == start + totalCount)
+            initializedCount = totalCount
+        }
+        return Packet(command, body)
+    }
+
+    private func adjustmentCount(_ adjustments: [[Int16]?]?) -> Int {
+        adjustments?.reduce(0) { $0 + ($1?.count ?? bands) } ?? channels * bands
+    }
+
+    private func writeAdjustments(_ adjustments: [[Int16]?]?, blankTail: Bool = false, to out: inout EqualizerBodyWriter) {
+        if let adjustments {
+            for adjustment in adjustments {
+                if let adjustment {
+                    for value in adjustment { out.write(Volume.byte(value)) }
+                } else {
+                    out.blankAdjustment(bands: bands, zeroLast: blankTail)
+                }
+            }
+        } else if blankTail {
+            for _ in 0..<channels { out.blankAdjustment(bands: bands, zeroLast: true) }
+        } else {
+            out.fill(0xFF, count: channels * bands)
+        }
+    }
+
+    private func writeQ45Custom(_ adjustments: [[Int16]?]?, count: Int, to out: inout EqualizerBodyWriter) {
+        let start = out.cursor
         var remaining = count
-        for adjustment in adjustments where remaining > 0 {
-            if let adjustment {
+        if let adjustments {
+            for adjustment in adjustments where remaining > 0 {
+                guard let adjustment else { break }
                 let length = min(remaining, adjustment.count)
-                for i in 0..<length { body.append(Volume.byte(adjustment[i])) }
+                for i in 0..<length { out.write(Volume.byte(adjustment[i])) }
                 remaining -= length
-            } else {
-                body.append(contentsOf: repeatElement(0xFF, count: remaining))
-                break
             }
         }
-        repeatChannel(from: start, channels: 2, to: &body)
+        out.fill(0xFF, count: remaining)
+        out.repeatChannel(from: start, count: count, channels: 2)
+    }
+}
+
+private struct EqualizerBodyWriter {
+    var cursor: UnsafeMutablePointer<UInt8>
+
+    mutating func write(_ byte: UInt8) {
+        cursor.pointee = byte
+        cursor += 1
+    }
+
+    mutating func fill(_ byte: UInt8, count: Int) {
+        memset(cursor, Int32(byte), count)
+        cursor += count
+    }
+
+    mutating func littleEndian(_ value: UInt16) {
+        write(UInt8(truncatingIfNeeded: value))
+        write(UInt8(value >> 8))
+    }
+
+    mutating func timeAndType(_ hearID: HearID?, includeTime: Bool = true) {
+        if includeTime, let time = hearID?.time {
+            write(UInt8(time >> 24))
+            write(UInt8(truncatingIfNeeded: time >> 16))
+            write(UInt8(truncatingIfNeeded: time >> 8))
+            write(UInt8(truncatingIfNeeded: time))
+        } else {
+            fill(0, count: 4)
+        }
+        write(hearID?.type ?? 0)
+    }
+
+    mutating func blankAdjustment(bands: Int, zeroLast: Bool) {
+        fill(0xFF, count: bands)
+        if zeroLast && bands > 0 { cursor[-1] = 0 }
+    }
+
+    mutating func repeatChannel(from start: UnsafePointer<UInt8>, count: Int, channels: Int) {
+        guard count > 0 else { return }
+        for _ in 1..<channels {
+            memcpy(cursor, start, count)
+            cursor += count
+        }
+    }
+
+    mutating func equalizer(_ values: [Int16], channels: Int) {
+        guard channels > 0 else { return }
+        let start = cursor
+        for value in values { write(Volume.byte(value)) }
+        repeatChannel(from: start, count: values.count, channels: channels)
+    }
+
+    mutating func drc(_ values: [Int16], count: Int, channels: Int, zeroTenthBand: Bool = false) {
+        guard channels > 0 else { return }
+        let start = cursor
+        Volume.writeDRCBytes(values, bands: count, intoPointer: start)
+        if zeroTenthBand && count > 9 { start[9] = 0 }
+        cursor += count
+        repeatChannel(from: start, count: count, channels: channels)
     }
 }

@@ -28,13 +28,14 @@ struct PairedDevice: Identifiable, Equatable {
 @MainActor
 enum DeviceDiscovery {
     private static let vendorPrefix: [UInt8] = [0x0C, 0xF1, 0x2D, 0x31, 0xFA, 0xC3, 0x45, 0x53, 0xBD, 0x80, 0xD6, 0x83, 0x2E]
+    private static let hexDigits = Array("0123456789abcdef".utf8)
 
     static func pairedDevices() -> [PairedDevice] {
         let paired = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
         return paired.compactMap { device in
             let endpoint = endpoint(fromCachedRecordsOf: device)
             let name = device.name ?? ""
-            guard endpoint != nil || isSoundcoreName(name) else { return nil }
+            guard endpoint != nil || isSoundcoreName(name) || cachedEndpoint(for: device) != nil else { return nil }
             return PairedDevice(address: device.addressString ?? "", name: name.isEmpty ? "Soundcore" : name,
                                 isConnected: device.isConnected(), endpoint: endpoint)
         }
@@ -44,22 +45,45 @@ enum DeviceDiscovery {
     static func isSoundcoreCandidate(_ device: IOBluetoothDevice) -> Bool {
         if let name = device.name, isSoundcoreName(name) { return true }
         for case let record as IOBluetoothSDPServiceRecord in device.services ?? [] {
-            if serviceClassUUIDs(record).contains(where: isVendorUUID) { return true }
+            if vendorUUID(in: record) != nil { return true }
         }
-        return false
+        return cachedEndpoint(for: device) != nil
     }
 
     private static func isSoundcoreName(_ name: String) -> Bool {
         name.localizedCaseInsensitiveContains("soundcore") || DeviceModel.guess(name: name) != nil
     }
 
-    private static func isVendorUUID(_ uuid: [UInt8]) -> Bool {
-        uuid.count == 16 && uuid[13] >> 4 == 0x7 && uuid.starts(with: vendorPrefix)
+    static func cachedEndpoint(for device: IOBluetoothDevice) -> SoundcoreEndpoint? {
+        ChannelCache.cachedEndpoint(for: device)
     }
 
-    /// Resolves the vendor channel, refreshing SDP records when the cache has none.
+    static func saveCachedEndpoint(_ endpoint: SoundcoreEndpoint) { ChannelCache.save(endpoint) }
+
+    static func invalidateCachedEndpoint(address: String) { ChannelCache.invalidate(address: address) }
+
+    private static func vendorUUID(in record: IOBluetoothSDPServiceRecord) -> IOBluetoothSDPUUID? {
+        func matchingUUID(_ element: IOBluetoothSDPDataElement) -> IOBluetoothSDPUUID? {
+            guard let uuid = element.getUUIDValue(), uuid.length == 16 else { return nil }
+            return withExtendedLifetime(uuid) {
+                let bytes = uuid.bytes.assumingMemoryBound(to: UInt8.self)
+                guard bytes[13] >> 4 == 0x7 else { return nil }
+                for index in vendorPrefix.indices where bytes[index] != vendorPrefix[index] { return nil }
+                return uuid
+            }
+        }
+
+        guard let list = record.getAttributeDataElement(1) else { return nil }
+        guard let elements = list.getValue() as? NSArray else { return matchingUUID(list) }
+        for index in 0..<elements.count {
+            if let element = elements.object(at: index) as? IOBluetoothSDPDataElement,
+               let uuid = matchingUUID(element) { return uuid }
+        }
+        return nil
+    }
+
+    /// Refreshes SDP records and resolves the vendor channel.
     static func endpoint(for device: IOBluetoothDevice) async -> SoundcoreEndpoint? {
-        if let e = endpoint(fromCachedRecordsOf: device) { return e }
         await SDPQuery.run(on: device)
         return endpoint(fromCachedRecordsOf: device)
     }
@@ -68,24 +92,49 @@ enum DeviceDiscovery {
         for case let record as IOBluetoothSDPServiceRecord in device.services ?? [] {
             var channel: BluetoothRFCOMMChannelID = 0
             guard record.getRFCOMMChannelID(&channel) == kIOReturnSuccess else { continue }
-            guard let uuid = serviceClassUUIDs(record).first(where: isVendorUUID) else { continue }
-            let tail = uuid.suffix(3).map { String(format: "%02x", $0) }.joined()
+            guard let uuid = vendorUUID(in: record) else { continue }
+            let modelCode = withExtendedLifetime(uuid) {
+                let bytes = uuid.bytes.assumingMemoryBound(to: UInt8.self)
+                return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 5) { code in
+                    code[0] = hexDigits[Int(bytes[13] & 0x0F)]
+                    code[1] = hexDigits[Int(bytes[14] >> 4)]
+                    code[2] = hexDigits[Int(bytes[14] & 0x0F)]
+                    code[3] = hexDigits[Int(bytes[15] >> 4)]
+                    code[4] = hexDigits[Int(bytes[15] & 0x0F)]
+                    return String(decoding: code, as: UTF8.self)
+                }
+            }
             return SoundcoreEndpoint(
                 address: device.addressString ?? "",
                 name: device.name ?? "Soundcore",
                 channelID: channel,
-                modelCode: String(format: "%x", uuid[13] & 0x0F) + tail)
+                modelCode: modelCode)
         }
         return nil
     }
+}
 
-    private static func serviceClassUUIDs(_ record: IOBluetoothSDPServiceRecord) -> [[UInt8]] {
-        guard let list = record.getAttributeDataElement(1) else { return [] }
-        let elements = (list.getArrayValue() as? [IOBluetoothSDPDataElement]) ?? [list]
-        return elements.compactMap { element in
-            guard let uuid = element.getUUIDValue()?.getWithLength(16) else { return nil }
-            return Array(UnsafeRawBufferPointer(start: uuid.bytes, count: uuid.length))
-        }
+@MainActor
+private enum ChannelCache {
+    private static func key(for address: String) -> String { "rfcommChannel.\(address)" }
+
+    static func cachedEndpoint(for device: IOBluetoothDevice) -> SoundcoreEndpoint? {
+        guard let address = device.addressString, !address.isEmpty,
+              let entry = UserDefaults.standard.dictionary(forKey: key(for: address)),
+              let value = entry["channelID"] as? Int, let channelID = UInt8(exactly: value), channelID != 0,
+              let modelCode = entry["modelCode"] as? String else { return nil }
+        return SoundcoreEndpoint(address: address, name: device.name ?? "Soundcore",
+                                 channelID: channelID, modelCode: modelCode)
+    }
+
+    static func save(_ endpoint: SoundcoreEndpoint) {
+        guard !endpoint.address.isEmpty else { return }
+        UserDefaults.standard.set(["channelID": Int(endpoint.channelID), "modelCode": endpoint.modelCode],
+                                  forKey: key(for: endpoint.address))
+    }
+
+    static func invalidate(address: String) {
+        UserDefaults.standard.removeObject(forKey: key(for: address))
     }
 }
 

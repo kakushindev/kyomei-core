@@ -1,12 +1,11 @@
+import AppKit
+import QuartzCore
 import SoundcoreKit
 import SwiftUI
 
 // MARK: - Device stage
 
-/// The headphones floating above a sound field that visualises the current mode: rings collapse
-/// inward for noise cancelling, radiate outward for transparency and rest for normal. Drawn with
-/// a single Canvas at 30 fps and paused whenever the window is unfocused/hidden, in normal mode,
-/// disconnected, or Reduce Motion is on.
+/// Rings collapse for noise cancelling, expand for transparency, and rest in normal mode.
 struct DeviceStage: View {
     let mode: AmbientSoundMode?
     let isHeadphones: Bool
@@ -15,13 +14,17 @@ struct DeviceStage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var visible = false
 
-    private var isPaused: Bool {
-        !visible || reduceMotion || !isConnected || mode == .normal || mode == nil
+    private var animates: Bool {
+        #if DEBUG
+        if RenderStyle.solidPanels || ProcessInfo.processInfo.environment["SOUNDCORE_SNAPSHOT"] != nil {
+            return false
+        }
+        #endif
+        return visible && !reduceMotion && isConnected && mode != nil && mode != .normal
     }
 
     var body: some View {
         ZStack {
-            // Stationary radial halo + soft glow behind the icon (never redrawn at 30 fps).
             if let mode {
                 let tint = mode.tint
                 Circle()
@@ -42,61 +45,153 @@ struct DeviceStage: View {
                     .transition(.opacity)
             }
 
-            TimelineView(.animation(minimumInterval: 1 / 30, paused: isPaused)) { timeline in
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                ZStack {
-                    if let mode {
-                        SoundField(mode: mode, time: t)
-                            .id(mode)
-                            .transition(.opacity.combined(with: .scale(scale: 0.92)))
-                    }
-                    Image(systemName: isHeadphones ? "headphones" : "earbuds")
-                        .font(.system(size: isHeadphones ? 78 : 86, weight: .light))
-                        .symbolRenderingMode(.hierarchical)
-                        .foregroundStyle(.primary)
-                        .offset(y: isPaused ? 0 : sin(t * 1.3) * 3)
-                        .opacity(isConnected ? 1 : 0.35)
-                }
-            }
+            ResonanceRingsView(mode: mode, isHeadphones: isHeadphones, isConnected: isConnected, animates: animates)
         }
         .animation(.smooth(duration: 0.5), value: mode)
         .trackWindowVisibility($visible)
+        .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 }
 
-private struct SoundField: View {
-    let mode: AmbientSoundMode
-    let time: Double
+private struct ResonanceRingsView: NSViewRepresentable {
+    let mode: AmbientSoundMode?
+    let isHeadphones: Bool
+    let isConnected: Bool
+    let animates: Bool
 
-    var body: some View {
-        Canvas { context, size in
-            let c = CGPoint(x: size.width / 2, y: size.height / 2)
-            let maxR = min(size.width, size.height) / 2
-            let minR = maxR * 0.34
-            let tint = mode.tint
+    func makeNSView(context: Context) -> StageView {
+        StageView()
+    }
 
-            let rings = 4
-            for i in 0..<rings {
-                let p = (time * 0.32 + Double(i) / Double(rings)).truncatingRemainder(dividingBy: 1)
-                let r: Double, alpha: Double, width: Double
-                switch mode {
-                case .transparency:
-                    r = minR + (maxR - minR) * p
-                    alpha = pow(1 - p, 1.6) * 0.55
-                    width = 2
-                case .noiseCanceling:
-                    r = maxR - (maxR - minR) * p
-                    alpha = sin(p * .pi) * 0.5
-                    width = 1.5 + p * 1.5
-                case .normal:
-                    r = minR + (maxR - minR) * Double(i + 1) / Double(rings + 1)
-                    alpha = 0.16
-                    width = 1
-                }
-                context.stroke(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)),
-                               with: .color(tint.opacity(alpha)), lineWidth: width)
+    func updateNSView(_ view: StageView, context: Context) {
+        view.update(mode: mode, isHeadphones: isHeadphones, isConnected: isConnected, animates: animates)
+    }
+
+    static func dismantleNSView(_ view: StageView, coordinator: ()) {
+        view.stopAnimations()
+    }
+
+    final class StageView: NSView {
+        private let rings = (0..<4).map { _ in CAShapeLayer() }
+        private let icon = NSImageView()
+        private var mode: AmbientSoundMode?
+        private var isHeadphones: Bool?
+        private var animates = false
+
+        init() {
+            super.init(frame: .zero)
+            wantsLayer = true
+            for ring in rings {
+                layer?.addSublayer(ring)
             }
+            icon.wantsLayer = true
+            icon.imageScaling = .scaleNone
+            icon.contentTintColor = .labelColor
+            icon.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(icon)
+            NSLayoutConstraint.activate([
+                icon.centerXAnchor.constraint(equalTo: centerXAnchor),
+                icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+                icon.widthAnchor.constraint(equalToConstant: 112),
+                icon.heightAnchor.constraint(equalToConstant: 112),
+            ])
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        func update(mode: AmbientSoundMode?, isHeadphones: Bool, isConnected: Bool, animates: Bool) {
+            if self.isHeadphones != isHeadphones {
+                self.isHeadphones = isHeadphones
+                let configuration = NSImage.SymbolConfiguration(pointSize: isHeadphones ? 78 : 86, weight: .light)
+                    .applying(.preferringHierarchical())
+                icon.image = NSImage(systemSymbolName: isHeadphones ? "headphones" : "earbuds", accessibilityDescription: nil)?
+                    .withSymbolConfiguration(configuration)
+            }
+            icon.alphaValue = isConnected ? 1 : 0.35
+            guard self.mode != mode || self.animates != animates else { return }
+            self.mode = mode
+            self.animates = animates
+
+            stopAnimations()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let color = mode.map { NSColor($0.tint).cgColor }
+            for ring in rings {
+                ring.strokeColor = color
+                ring.fillColor = nil
+                ring.lineWidth = 1
+                ring.opacity = mode == nil ? 0 : 0.16
+            }
+            CATransaction.commit()
+            needsLayout = true
+
+            if animates, let mode {
+                startAnimations(for: mode)
+            }
+        }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let radius = max(0, min(bounds.width, bounds.height) / 2 - 2)
+            for (index, ring) in rings.enumerated() {
+                let restingScale = 0.34 + 0.66 * CGFloat(index + 1) / CGFloat(rings.count + 1)
+                let r = radius * (animates ? 1 : restingScale)
+                ring.frame = bounds
+                ring.path = CGPath(ellipseIn: CGRect(x: ring.bounds.midX - r, y: ring.bounds.midY - r,
+                                                     width: r * 2, height: r * 2), transform: nil)
+            }
+            CATransaction.commit()
+        }
+
+        func stopAnimations() {
+            for ring in rings {
+                ring.removeAllAnimations()
+            }
+            icon.layer?.removeAllAnimations()
+        }
+
+        private func startAnimations(for mode: AmbientSoundMode) {
+            let period = 3.125
+            let now = CACurrentMediaTime()
+            let expands = mode == .transparency
+            let scale = CABasicAnimation(keyPath: "transform.scale")
+            scale.fromValue = expands ? 0.34 : 1
+            scale.toValue = expands ? 1 : 0.34
+            scale.duration = period
+
+            let opacity = CAKeyframeAnimation(keyPath: "opacity")
+            opacity.values = expands ? [0.55, 0.18, 0] : [0, 0.5, 0]
+            opacity.duration = period
+
+            let width = CABasicAnimation(keyPath: "lineWidth")
+            width.fromValue = expands ? 5.9 : 1.5
+            width.toValue = expands ? 2 : 8.8
+            width.duration = period
+
+            for (index, ring) in rings.enumerated() {
+                let group = CAAnimationGroup()
+                group.animations = [scale, opacity, width]
+                group.duration = period
+                group.repeatCount = .infinity
+                group.beginTime = ring.convertTime(now, from: nil)
+                group.timeOffset = Double(index) * period / Double(rings.count)
+                ring.add(group, forKey: "resonance")
+            }
+
+            let float = CABasicAnimation(keyPath: "transform.translation.y")
+            float.fromValue = -3
+            float.toValue = 3
+            float.duration = 2.4
+            float.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            float.autoreverses = true
+            float.repeatCount = .infinity
+            icon.layer?.add(float, forKey: "float")
         }
     }
 }
@@ -213,7 +308,8 @@ struct ModeSwitcher: View {
                     VStack(spacing: compact ? 3 : 6) {
                         Image(systemName: mode.symbol)
                             .font(.system(size: compact ? 15 : 20, weight: .medium))
-                            .symbolEffect(.bounce, value: selected)
+                            .scaleEffect(selected ? 1 : 0.96)
+                            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: selected)
                             .frame(height: compact ? 18 : 24)
                         Text(compact ? mode.shortTitle : mode.title)
                             .font(compact ? .caption.weight(.medium) : .callout.weight(.semibold))
@@ -270,7 +366,8 @@ struct OptionTiles<Option: Hashable>: View {
                     VStack(spacing: 6) {
                         Image(systemName: symbol(option))
                             .font(.system(size: 17, weight: .medium))
-                            .symbolEffect(.bounce, value: selected)
+                            .scaleEffect(selected ? 1 : 0.96)
+                            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: selected)
                         Text(title(option)).font(.caption.weight(.medium)).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)
@@ -344,30 +441,18 @@ struct EqualizerCurve: View {
     var tint: Color = .accentColor
 
     var body: some View {
-        Canvas { context, size in
-            let points = tenths.enumerated().map { i, v -> CGPoint in
-                let x = tenths.count > 1 ? size.width * CGFloat(i) / CGFloat(tenths.count - 1) : size.width / 2
-                let clamped = min(range.upperBound, max(range.lowerBound, Double(v)))
-                let y = size.height * (1 - (clamped - range.lowerBound) / (range.upperBound - range.lowerBound))
-                return CGPoint(x: x, y: y)
-            }
+        ZStack {
             if showGrid {
-                var grid = Path()
-                grid.move(to: CGPoint(x: 0, y: size.height / 2))
-                grid.addLine(to: CGPoint(x: size.width, y: size.height / 2))
-                context.stroke(grid, with: .color(.secondary.opacity(0.35)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                EqualizerCenterline(range: range)
+                    .stroke(.secondary.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
             }
-            guard points.count > 1 else { return }
-            let curve = Self.smoothPath(points)
-            var fill = curve
-            fill.addLine(to: CGPoint(x: size.width, y: size.height))
-            fill.addLine(to: CGPoint(x: 0, y: size.height))
-            fill.closeSubpath()
-            context.fill(fill, with: .linearGradient(
-                Gradient(colors: [tint.opacity(0.35), tint.opacity(0.02)]),
-                startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
-            context.stroke(curve, with: .color(tint), style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+            EqualizerSparkline(tenths: tenths, range: range, closed: true)
+                .fill(LinearGradient(colors: [tint.opacity(0.35), tint.opacity(0.02)],
+                                     startPoint: .top, endPoint: .bottom))
+            EqualizerSparkline(tenths: tenths, range: range)
+                .stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
         }
+        .clipped()
         .accessibilityHidden(true)
     }
 
@@ -385,14 +470,27 @@ struct EqualizerCurve: View {
     }
 }
 
-/// Pure vector sparkline for EQ preset chips (no Canvas / RenderBox backing layer).
+private struct EqualizerCenterline: Shape {
+    let range: ClosedRange<Double>
+
+    func path(in rect: CGRect) -> Path {
+        guard range.contains(0), range.lowerBound < range.upperBound else { return Path() }
+        let y = rect.minY + rect.height * range.upperBound / (range.upperBound - range.lowerBound)
+        return Path { path in
+            path.move(to: CGPoint(x: rect.minX, y: y))
+            path.addLine(to: CGPoint(x: rect.maxX, y: y))
+        }
+    }
+}
+
+/// The response curve shared by the EQ editor, overview, and preset chips.
 struct EqualizerSparkline: Shape {
     let tenths: [Int16]
     var range: ClosedRange<Double> = -60...60
     var closed = false
 
     func path(in rect: CGRect) -> Path {
-        guard tenths.count > 1 else { return Path() }
+        guard tenths.count > 1, range.lowerBound < range.upperBound else { return Path() }
         let span = range.upperBound - range.lowerBound
         let points = tenths.enumerated().map { i, v -> CGPoint in
             let x = rect.minX + rect.width * CGFloat(i) / CGFloat(tenths.count - 1)

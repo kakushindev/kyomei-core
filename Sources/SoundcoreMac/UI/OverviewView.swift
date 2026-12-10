@@ -39,7 +39,7 @@ struct OverviewView: View {
                         .padding(.horizontal, 10).padding(.vertical, 5)
                         .foregroundStyle(.white)
                         .background(mode.gradient, in: Capsule())
-                        .contentTransition(.symbolEffect(.replace))
+                        .contentTransition(.opacity)
                         .animation(.smooth, value: mode)
                 }
             }

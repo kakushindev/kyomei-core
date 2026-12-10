@@ -169,14 +169,59 @@ enum Serial {
         return true
     }
 
-    static func read(_ r: inout ByteReader) throws -> String {
+    static func readStorage(_ r: inout ByteReader) throws -> SerialStorage {
         let raw = try r.slice(16)
         guard let ptr = raw.baseAddress, isValid(ptr) else { throw ParseError.invalid("serial number") }
-        return String(unsafeUninitializedCapacity: 16) { dst in
-            if let out = dst.baseAddress {
-                memcpy(out, ptr, 16)
+        let bytes = UnsafeRawBufferPointer(raw)
+        return .ascii16(bytes.loadUnaligned(as: UInt64.self),
+                        bytes.loadUnaligned(fromByteOffset: 8, as: UInt64.self))
+    }
+
+    static func read(_ r: inout ByteReader) throws -> String {
+        try readStorage(&r).string!
+    }
+}
+
+internal enum SerialStorage: Sendable, Equatable {
+    case none
+    case ascii16(UInt64, UInt64)
+    case custom(String)
+
+    init(_ value: String?) {
+        guard let value else {
+            self = .none
+            return
+        }
+        var utf8Source = value
+        self = utf8Source.withUTF8 { bytes in
+            guard bytes.count == 16, bytes.allSatisfy({ $0 < 0x80 }) else { return .custom(value) }
+            let raw = UnsafeRawBufferPointer(bytes)
+            return .ascii16(raw.loadUnaligned(as: UInt64.self),
+                            raw.loadUnaligned(fromByteOffset: 8, as: UInt64.self))
+        }
+    }
+
+    var string: String? {
+        switch self {
+        case .none: nil
+        case let .custom(value): value
+        case let .ascii16(first, second):
+            String(unsafeUninitializedCapacity: 16) { bytes in
+                let raw = UnsafeMutableRawBufferPointer(bytes)
+                raw.storeBytes(of: first, as: UInt64.self)
+                raw.storeBytes(of: second, toByteOffset: 8, as: UInt64.self)
+                return 16
             }
-            return 16
+        }
+    }
+
+    static func == (lhs: SerialStorage, rhs: SerialStorage) -> Bool {
+        switch (lhs, rhs) {
+        case (.none, .none): true
+        case let (.ascii16(a, b), .ascii16(c, d)): a == c && b == d
+        case let (.custom(a), .custom(b)): a == b
+        case (.ascii16, .custom), (.custom, .ascii16): lhs.string == rhs.string
+        default: false
         }
     }
 }
@@ -187,18 +232,22 @@ public enum Volume {
     public static let min: Int16 = -120
     public static let max: Int16 = 134
 
+    private struct DRCColumns: Sendable {
+        let c0, c1, c2, c3, c4, c5, c6, c7: SIMD8<Double>
+    }
+
     private static let drcS = 0.85
     private static let drcL = 0.95
-    private static let drcMatrix: [Double] = [
-        1.26, -0.71 * drcS, 0.177, -0.0494, 0.0345, -0.0197, 0.0075, -0.00217,
-        -0.71 * drcS, 1.73 * drcL, 0, 0.204, -0.068, 0.045, -0.0235, 0.0075,
-        0.177, -0.81 * drcS, 1.73 * drcL, -0.81 * drcS, 0.208, -0.07, 0.045, -0.0197,
-        -0.0494, 0.204, 0, 1.73 * drcL, -0.82 * drcS, 0.208, -0.068, 0.0345,
-        0.0345, -0.068, 0.208, -0.82 * drcS, 1.73 * drcL, 0, 0.204, -0.0494,
-        -0.0197, 0.045, -0.07, 0.208, -0.81 * drcS, 1.73 * drcL, -0.81 * drcS, 0.177,
-        0.0075, -0.0235, 0.045, -0.068, 0.204, 0, 1.83 * drcL, -0.71 * drcS,
-        -0.00217, 0.0075, -0.0197, 0.0345, -0.0494, 0.177, -0.71 * drcS, 1.5,
-    ]
+    private static let drcCols = DRCColumns(
+        c0: SIMD8<Double>(1.26, -0.71 * 0.85, 0.177, -0.0494, 0.0345, -0.0197, 0.0075, -0.00217),
+        c1: SIMD8<Double>(-0.71 * 0.85, 1.73 * 0.95, -0.81 * 0.85, 0.204, -0.068, 0.045, -0.0235, 0.0075),
+        c2: SIMD8<Double>(0.177, 0, 1.73 * 0.95, 0, 0.208, -0.07, 0.045, -0.0197),
+        c3: SIMD8<Double>(-0.0494, 0.204, -0.81 * 0.85, 1.73 * 0.95, -0.82 * 0.85, 0.208, -0.068, 0.0345),
+        c4: SIMD8<Double>(0.0345, -0.068, 0.208, -0.82 * 0.85, 1.73 * 0.95, -0.81 * 0.85, 0.204, -0.0494),
+        c5: SIMD8<Double>(-0.0197, 0.045, -0.07, 0.208, 0, 1.73 * 0.95, 0, 0.177),
+        c6: SIMD8<Double>(0.0075, -0.0235, 0.045, -0.068, 0.204, -0.81 * 0.85, 1.83 * 0.95, -0.71 * 0.85),
+        c7: SIMD8<Double>(-0.00217, 0.0075, -0.0197, 0.0345, -0.0494, 0.177, -0.71 * 0.85, 1.5)
+    )
 
     @inline(__always)
     static func tenths(_ byte: UInt8) -> Int16 { Swift.min(max, Int16(byte) + min) }
@@ -260,13 +309,7 @@ public enum Volume {
     }
 
     @inline(__always)
-    private static func clampDRC(_ acc: Double) -> Int16 {
-        let v = Int16((acc / 10 * 10).rounded())
-        return Swift.max(min, Swift.min(max, v))
-    }
-
-    @inline(__always)
-    private static func computeDRC8(_ tenths: [Int16]) -> (Int16, Int16, Int16, Int16, Int16, Int16, Int16, Int16) {
+    private static func computeDRC8(_ tenths: [Int16]) -> SIMD8<Int16> {
         let n = tenths.count
         let a0 = n > 0 ? Double(tenths[0]) / 10 : 0.0
         let a1 = n > 1 ? Double(tenths[1]) / 10 : 0.0
@@ -279,79 +322,46 @@ public enum Volume {
         let lows = a2 * 0.81 * drcS
         let highs = a5 * 0.81 * drcS
 
-        return drcMatrix.withUnsafeBufferPointer { buf in
-            let m = buf.baseAddress!
+        let cols = drcCols
+        // The low and high corrections occupy their original summation positions.
+        var v2 = cols.c2 * a2
+        v2[1] = -lows
+        v2[3] = -lows
+        var v5 = cols.c5 * a5
+        v5[4] = -highs
+        v5[6] = -highs
 
-            @inline(__always)
-            func dot(_ base: Int) -> Double {
-                var acc = 0.0
-                acc += a0 * m[base]
-                acc += a1 * m[base &+ 1]
-                acc += a2 * m[base &+ 2]
-                acc += a3 * m[base &+ 3]
-                acc += a4 * m[base &+ 4]
-                acc += a5 * m[base &+ 5]
-                acc += a6 * m[base &+ 6]
-                acc += a7 * m[base &+ 7]
-                return acc
-            }
-
-            @inline(__always)
-            func dotSubLows(_ base: Int) -> Double {
-                var acc = 0.0
-                acc += a0 * m[base]
-                acc += a1 * m[base &+ 1]
-                acc -= lows
-                acc += a3 * m[base &+ 3]
-                acc += a4 * m[base &+ 4]
-                acc += a5 * m[base &+ 5]
-                acc += a6 * m[base &+ 6]
-                acc += a7 * m[base &+ 7]
-                return acc
-            }
-
-            @inline(__always)
-            func dotSubHighs(_ base: Int) -> Double {
-                var acc = 0.0
-                acc += a0 * m[base]
-                acc += a1 * m[base &+ 1]
-                acc += a2 * m[base &+ 2]
-                acc += a3 * m[base &+ 3]
-                acc += a4 * m[base &+ 4]
-                acc -= highs
-                acc += a6 * m[base &+ 6]
-                acc += a7 * m[base &+ 7]
-                return acc
-            }
-
-            return (
-                clampDRC(dot(0)),
-                clampDRC(dotSubLows(8)),
-                clampDRC(dot(16)),
-                clampDRC(dotSubLows(24)),
-                clampDRC(dotSubHighs(32)),
-                clampDRC(dot(40)),
-                clampDRC(dotSubHighs(48)),
-                clampDRC(dot(56))
-            )
-        }
+        var acc = cols.c0 * a0
+        acc += cols.c1 * a1
+        acc += v2
+        acc += cols.c3 * a3
+        acc += cols.c4 * a4
+        acc += v5
+        acc += cols.c6 * a6
+        acc += cols.c7 * a7
+        let rounded = (acc / 10.0 * 10.0).rounded(.toNearestOrAwayFromZero)
+        let clamped = pointwiseMax(SIMD8<Double>(repeating: -120.0), pointwiseMin(SIMD8<Double>(repeating: 134.0), rounded))
+        return SIMD8<Int16>(
+            Int16(clamped[0]), Int16(clamped[1]), Int16(clamped[2]), Int16(clamped[3]),
+            Int16(clamped[4]), Int16(clamped[5]), Int16(clamped[6]), Int16(clamped[7])
+        )
     }
 
     /// The Soundcore apps' dynamic range compression over the first eight bands.
     /// Port of OpenSCQ30's `VolumeAdjustments::apply_drc`.
     public static func applyDRC(_ tenths: [Int16]) -> [Int16] {
-        let (r0, r1, r2, r3, r4, r5, r6, r7) = computeDRC8(tenths)
+        let gains = computeDRC8(tenths)
         let totalCount = Swift.max(8, tenths.count)
         return Array<Int16>(unsafeUninitializedCapacity: totalCount) { dst, initializedCount in
             if let out = dst.baseAddress {
-                out[0] = r0
-                out[1] = r1
-                out[2] = r2
-                out[3] = r3
-                out[4] = r4
-                out[5] = r5
-                out[6] = r6
-                out[7] = r7
+                out[0] = gains[0]
+                out[1] = gains[1]
+                out[2] = gains[2]
+                out[3] = gains[3]
+                out[4] = gains[4]
+                out[5] = gains[5]
+                out[6] = gains[6]
+                out[7] = gains[7]
                 if totalCount > 8 {
                     out[8] = 0
                     var i = 9
@@ -367,21 +377,30 @@ public enum Volume {
 
     /// Computes bit-exact DRC for 8 bands on the stack and appends `bands` encoded bytes directly into `out`.
     internal static func writeDRCBytes(_ tenths: [Int16], bands: Int, into out: inout [UInt8]) {
-        let (r0, r1, r2, r3, r4, r5, r6, r7) = computeDRC8(tenths)
+        writeDRCBytes(tenths, bands: bands) { _, value in out.append(value) }
+    }
+
+    internal static func writeDRCBytes(_ tenths: [Int16], bands: Int, intoPointer out: UnsafeMutablePointer<UInt8>) {
+        writeDRCBytes(tenths, bands: bands) { index, value in out[index] = value }
+    }
+
+    @inline(__always)
+    private static func writeDRCBytes(_ tenths: [Int16], bands: Int, write: (Int, UInt8) -> Void) {
+        let gains = computeDRC8(tenths)
         if bands <= 0 { return }
-        if bands >= 1 { out.append(byte(r0)) }
-        if bands >= 2 { out.append(byte(r1)) }
-        if bands >= 3 { out.append(byte(r2)) }
-        if bands >= 4 { out.append(byte(r3)) }
-        if bands >= 5 { out.append(byte(r4)) }
-        if bands >= 6 { out.append(byte(r5)) }
-        if bands >= 7 { out.append(byte(r6)) }
-        if bands >= 8 { out.append(byte(r7)) }
-        if bands >= 9 { out.append(120) }  // byte(0) == 120
+        if bands >= 1 { write(0, byte(gains[0])) }
+        if bands >= 2 { write(1, byte(gains[1])) }
+        if bands >= 3 { write(2, byte(gains[2])) }
+        if bands >= 4 { write(3, byte(gains[3])) }
+        if bands >= 5 { write(4, byte(gains[4])) }
+        if bands >= 6 { write(5, byte(gains[5])) }
+        if bands >= 7 { write(6, byte(gains[6])) }
+        if bands >= 8 { write(7, byte(gains[7])) }
+        if bands >= 9 { write(8, 120) }  // byte(0) == 120
         if bands >= 10 {
             var i = 9
             while i < bands {
-                out.append(0)  // byte(-120) == 0
+                write(i, 0)  // byte(-120) == 0
                 i &+= 1
             }
         }
@@ -397,9 +416,18 @@ public struct HearID: Sendable, Equatable {
     public var customVolumeAdjustments: [[Int16]?]
     public var musicGenre: UInt16 = 0
 
+    internal static let nilChannels1: [[Int16]?] = [nil]
+    internal static let nilChannels2: [[Int16]?] = [nil, nil]
+
     public init(channels: Int) {
-        volumeAdjustments = Array(repeating: nil, count: channels)
-        customVolumeAdjustments = Array(repeating: nil, count: channels)
+        let empty: [[Int16]?]
+        switch channels {
+        case 1: empty = Self.nilChannels1
+        case 2: empty = Self.nilChannels2
+        default: empty = Array(repeating: nil, count: channels)
+        }
+        volumeAdjustments = empty
+        customVolumeAdjustments = empty
     }
 
     internal init(
@@ -429,18 +457,10 @@ public struct HearID: Sendable, Equatable {
     /// `CustomHearId::take_with_music_genre_at_end`.
     static func readGenreAtEnd(_ r: inout ByteReader, channels: Int, bands: Int) throws -> HearID {
         let isEnabled = try r.bool()
-        var volumeAdjustments: [[Int16]?] = []
-        volumeAdjustments.reserveCapacity(channels)
-        for _ in 0..<channels {
-            volumeAdjustments.append(try Volume.readOptional(&r, bands: bands))
-        }
+        let volumeAdjustments = try readChannels(&r, channels: channels, bands: bands)
         let time = try r.u32be()
         let type = try r.u8()
-        var customVolumeAdjustments: [[Int16]?] = []
-        customVolumeAdjustments.reserveCapacity(channels)
-        for _ in 0..<channels {
-            customVolumeAdjustments.append(try Volume.readOptional(&r, bands: bands))
-        }
+        let customVolumeAdjustments = try readChannels(&r, channels: channels, bands: bands)
         let musicGenre = try r.u16le()
         return HearID(
             isEnabled: isEnabled,
@@ -450,6 +470,23 @@ public struct HearID: Sendable, Equatable {
             customVolumeAdjustments: customVolumeAdjustments,
             musicGenre: musicGenre
         )
+    }
+
+    static func readChannels(_ r: inout ByteReader, channels: Int, bands: Int) throws -> [[Int16]?] {
+        switch channels {
+        case 1:
+            let first = try Volume.readOptional(&r, bands: bands)
+            return first == nil ? nilChannels1 : [first]
+        case 2:
+            let first = try Volume.readOptional(&r, bands: bands)
+            let second = try Volume.readOptional(&r, bands: bands)
+            return first == nil && second == nil ? nilChannels2 : [first, second]
+        default:
+            var result: [[Int16]?] = []
+            result.reserveCapacity(channels)
+            for _ in 0..<channels { result.append(try Volume.readOptional(&r, bands: bands)) }
+            return result
+        }
     }
 
     func volumeBytes(bands: Int) -> [UInt8] { volumeAdjustments.flatMap { Volume.bytes($0, bands: bands) } }
@@ -484,8 +521,96 @@ public struct EqualizerState: Sendable, Equatable {
     public static let customPresetID: UInt16 = 0xFEFE
     private static let defaultBands: [Int16] = Array(repeating: 0, count: 10)
 
+    private struct FixedBands: Sendable, Equatable {
+        let firstEight: SIMD8<Int16>
+        let ninth: Int16
+        let tenth: Int16
+
+        init(_ band: (Int) -> Int16) {
+            firstEight = SIMD8(band(0), band(1), band(2), band(3), band(4), band(5), band(6), band(7))
+            ninth = band(8)
+            tenth = band(9)
+        }
+
+        static func read(_ r: inout ByteReader) throws -> FixedBands? {
+            let bytes = try r.slice(10)
+            guard bytes[0] != 0xFF else { return nil }
+            return FixedBands { Volume.tenths(bytes[$0]) }
+        }
+
+        func array(visibleOnly: Bool = false) -> [Int16] {
+            let count = visibleOnly ? 8 : 10
+            return Array(unsafeUninitializedCapacity: count) { out, initializedCount in
+                for index in 0..<8 { out[index] = firstEight[index] }
+                if !visibleOnly {
+                    out[8] = ninth
+                    out[9] = tenth
+                }
+                initializedCount = count
+            }
+        }
+    }
+
+    private enum ChannelStorage: Sendable, Equatable {
+        case mono(FixedBands?)
+        case stereo(FixedBands?, FixedBands?)
+        case array([[Int16]?])
+
+        init(_ channels: [[Int16]?]) {
+            guard channels.count == 1 || channels.count == 2,
+                  channels.allSatisfy({ $0 == nil || $0?.count == 10 })
+            else {
+                self = .array(channels)
+                return
+            }
+
+            let first = channels[0].map { bands in FixedBands { bands[$0] } }
+            if channels.count == 1 {
+                self = .mono(first)
+            } else {
+                let second = channels[1].map { bands in FixedBands { bands[$0] } }
+                self = .stereo(first, second)
+            }
+        }
+
+        var channels: [[Int16]?] {
+            switch self {
+            case .mono(nil): HearID.nilChannels1
+            case .stereo(nil, nil): HearID.nilChannels2
+            case let .mono(first): [first?.array()]
+            case let .stereo(first, second): [first?.array(), second?.array()]
+            case let .array(channels): channels
+            }
+        }
+
+        func primary(visibleOnly: Bool) -> [Int16] {
+            switch self {
+            case let .mono(first):
+                return first?.array(visibleOnly: visibleOnly) ?? EqualizerState.defaultChannel(visibleOnly: visibleOnly)
+            case let .stereo(first, second):
+                return (first ?? second)?.array(visibleOnly: visibleOnly)
+                    ?? EqualizerState.defaultChannel(visibleOnly: visibleOnly)
+            case let .array(channels):
+                if let first = channels.first(where: { $0 != nil }).flatMap({ $0 }) {
+                    return visibleOnly && first.count > 8 ? Array(first.prefix(8)) : first
+                }
+                return EqualizerState.defaultChannel(visibleOnly: visibleOnly)
+            }
+        }
+    }
+
+    private static let defaultVisibleBands = Array(repeating: Int16(0), count: 8)
+
+    private static func defaultChannel(visibleOnly: Bool) -> [Int16] {
+        visibleOnly ? defaultVisibleBands : defaultBands
+    }
+
     public var presetID: UInt16
-    public var channels: [[Int16]?]
+    private var channelStorage: ChannelStorage
+    public var channels: [[Int16]?] {
+        get { channelStorage.channels }
+        set { channelStorage = ChannelStorage(newValue) }
+    }
     public var hearID: HearID?
     public var gender: UInt8 = 0
     public var ageRange: UInt8 = 0xFF
@@ -493,29 +618,31 @@ public struct EqualizerState: Sendable, Equatable {
     public var isHearIDInitialized = true
 
     public init(presetID: UInt16, channels: [[Int16]?]) {
+        self.init(presetID: presetID, storage: ChannelStorage(channels))
+    }
+
+    private init(presetID: UInt16, storage: ChannelStorage) {
         self.presetID = presetID
-        self.channels = channels
+        channelStorage = storage
     }
 
-    public var primary: [Int16] {
-        channels.first(where: { $0 != nil }).flatMap { $0 } ?? Self.defaultBands
-    }
-
-    public var visible: [Int16] {
-        let p = primary
-        return p.count <= 8 ? p : Array(p[0..<8])
-    }
-
+    public var primary: [Int16] { channelStorage.primary(visibleOnly: false) }
+    public var visible: [Int16] { channelStorage.primary(visibleOnly: true) }
     public var isCustom: Bool { presetID == Self.customPresetID }
 
     static func read(_ r: inout ByteReader, channels: Int, bands: Int) throws -> EqualizerState {
         let id = try r.u16le()
-        var ch: [[Int16]?] = []
-        ch.reserveCapacity(channels)
-        for _ in 0..<channels {
-            ch.append(try Volume.readOptional(&r, bands: bands))
+        if bands == 10 {
+            if channels == 1 {
+                return EqualizerState(presetID: id, storage: .mono(try FixedBands.read(&r)))
+            }
+            if channels == 2 {
+                let left = try FixedBands.read(&r)
+                let right = try FixedBands.read(&r)
+                return EqualizerState(presetID: id, storage: .stereo(left, right))
+            }
         }
-        return EqualizerState(presetID: id, channels: ch)
+        return EqualizerState(presetID: id, channels: try HearID.readChannels(&r, channels: channels, bands: bands))
     }
 }
 
@@ -660,7 +787,7 @@ public enum DeviceFlag: String, Sendable, CaseIterable, Identifiable {
     case ambientSoundModeVoicePrompt
     public var id: String { rawValue }
 
-    private var ordinal: UInt8 {
+    internal var ordinal: UInt8 {
         switch self {
         case .ldac: 0
         case .touchTone: 1
@@ -681,4 +808,37 @@ public enum DeviceFlag: String, Sendable, CaseIterable, Identifiable {
     public func hash(into hasher: inout Hasher) {
         hasher.combine(ordinal)
     }
+}
+
+/// Stores each flag's presence and value independently.
+public struct DeviceFlagMap: Sendable, Equatable, ExpressibleByDictionaryLiteral {
+    private var present: UInt16 = 0
+    private var values: UInt16 = 0
+
+    public init() {}
+
+    public init(dictionaryLiteral elements: (DeviceFlag, Bool)...) {
+        for (flag, enabled) in elements { self[flag] = enabled }
+    }
+
+    public subscript(_ flag: DeviceFlag) -> Bool? {
+        get {
+            let mask = UInt16(1) << flag.ordinal
+            return present & mask == 0 ? nil : values & mask != 0
+        }
+        set {
+            let mask = UInt16(1) << flag.ordinal
+            if let newValue {
+                present |= mask
+                if newValue { values |= mask } else { values &= ~mask }
+            } else {
+                present &= ~mask
+                values &= ~mask
+            }
+        }
+    }
+
+    public var count: Int { present.nonzeroBitCount }
+    public var isEmpty: Bool { present == 0 }
+    public mutating func reserveCapacity(_: Int) {}
 }

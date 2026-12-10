@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Observation
 import SoundcoreKit
 import SwiftUI
@@ -50,7 +51,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     private var didFinishLaunching = false
     private var pendingURLs: [URL] = []
     private var launchedWithAmbientURL = false
-    private var isObservingStatusItem = false
+    private var isObservingMenus = false
+    private var showBatteryInMenuBar = true
+    private lazy var headphonesStatusImage = makeStatusImage("headphones")
+    private lazy var earbudsStatusImage = makeStatusImage("earbuds")
 
     private var headphonesMenu: NSMenu?
     private var ambientMenuItems: [(AmbientSoundMode, NSMenuItem)] = []
@@ -107,7 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        isObservingStatusItem = false
+        isObservingMenus = false
         closePopover()
         controller.flushWidgetOnTerminate()
     }
@@ -190,21 +194,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         statusItem = item
+        showBatteryInMenuBar = UserDefaults.standard.object(forKey: Self.showBatteryInMenuBarKey) as? Bool ?? true
         updateStatusItem()
-        startObservingStatusItem()
+        isObservingMenus = true
+        observeStatusItem()
+        observeHeadphonesMenu()
     }
 
-    func updateStatusItem() {
-        guard let button = statusItem?.button else { return }
-        let symbolName = controller.menuIsHeadphones ? "headphones" : "earbuds"
+    func setShowBatteryInMenuBar(_ show: Bool) {
+        showBatteryInMenuBar = show
+        updateStatusItem()
+    }
+
+    private func makeStatusImage(_ symbolName: String) -> NSImage? {
         let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: Brand.name)
         image?.isTemplate = true
-        button.image = image
+        return image
+    }
 
-        let showPercent = UserDefaults.standard.object(forKey: Self.showBatteryInMenuBarKey) as? Bool ?? true
+    private func updateStatusItem() {
+        guard let button = statusItem?.button else { return }
+        let image = controller.menuIsHeadphones ? headphonesStatusImage : earbudsStatusImage
+        if button.image !== image { button.image = image }
+
         if let percent = controller.menuBatteryPercent {
             button.appearsDisabled = false
-            button.title = showPercent ? " \(percent)%" : ""
+            button.title = showBatteryInMenuBar ? " \(percent)%" : ""
             button.toolTip = "\(controller.deviceName) — \(percent)%"
         } else {
             button.appearsDisabled = true
@@ -213,26 +228,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         }
     }
 
-    private func startObservingStatusItem() {
-        guard !isObservingStatusItem else { return }
-        isObservingStatusItem = true
-        observeStatusItemStep()
-    }
-
-    private func observeStatusItemStep() {
+    private func observeStatusItem() {
         withObservationTracking {
-            _ = self.controller.menuBatteryPercent
-            _ = self.controller.menuIsHeadphones
-            _ = self.controller.menuAmbientMode
-            _ = self.controller.hasSoundModes
-            _ = self.controller.hasSpatialAudio
-            _ = self.controller.profile
+            _ = controller.menuBatteryPercent
+            _ = controller.menuIsHeadphones
         } onChange: { [weak self] in
             Task { @MainActor in
-                guard let self, self.isObservingStatusItem else { return }
+                guard let self, self.isObservingMenus else { return }
                 self.updateStatusItem()
+                self.observeStatusItem()
+            }
+        }
+    }
+
+    private func observeHeadphonesMenu() {
+        withObservationTracking {
+            _ = controller.menuAmbientMode
+            _ = controller.hasSoundModes
+            _ = controller.hasSpatialAudio
+            _ = controller.profile
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.isObservingMenus else { return }
                 self.updateHeadphonesMenu()
-                self.observeStatusItemStep()
+                self.observeHeadphonesMenu()
             }
         }
     }
@@ -260,17 +279,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     func closePopover() {
         guard let pop = popover else { return }
         pop.performClose(nil)
-        if !pop.isShown {
-            pop.contentViewController = nil
-            pop.delegate = nil
-            popover = nil
-        }
+        if !pop.isShown { releasePopover(pop) }
     }
 
     func popoverDidClose(_ notification: Notification) {
-        popover?.contentViewController = nil
-        popover?.delegate = nil
+        guard let pop = notification.object as? NSPopover else { return }
+        releasePopover(pop)
+    }
+
+    private func releasePopover(_ pop: NSPopover) {
+        guard popover === pop else { return }
         popover = nil
+        pop.contentViewController = nil
+        pop.delegate = nil
+        reclaimAllocatorPagesAfterClose()
     }
 
     // MARK: - On-Demand Windows
@@ -525,6 +547,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     }
 }
 
+private func reclaimAllocatorPagesAfterClose() {
+    DispatchQueue.main.async { _ = malloc_zone_pressure_relief(nil, 0) }
+}
+
 // MARK: - On-Demand Window Controllers
 
 @MainActor
@@ -544,7 +570,6 @@ private final class MainWindowController: NSWindowController, NSWindowDelegate {
         window.title = Brand.name
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.toolbarStyle = .unified
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.center()
@@ -570,6 +595,7 @@ private final class MainWindowController: NSWindowController, NSWindowDelegate {
         let callback = onClose
         onClose = nil
         callback?()
+        reclaimAllocatorPagesAfterClose()
     }
 }
 
@@ -612,5 +638,6 @@ private final class SettingsWindowController: NSWindowController, NSWindowDelega
         let callback = onClose
         onClose = nil
         callback?()
+        reclaimAllocatorPagesAfterClose()
     }
 }

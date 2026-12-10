@@ -40,22 +40,40 @@ final class RFCOMMConnection: NSObject {
     private var parser = PacketStreamParser()
     private var openContinuation: CheckedContinuation<Void, Error>?
     private var openTimeoutTask: Task<Void, Never>?
+    private var writeContinuation: (id: ObjectIdentifier, continuation: CheckedContinuation<Void, Error>)?
+    private var outstandingWrites = 0
     private var reply: Reply?
     private var requestInFlight = false
     private var requestQueue: [CheckedContinuation<Void, Never>] = []
     private var closed = false
 
+    private final class WriteBox {
+        // IOBluetooth does not retain its delegate. Keep it alive until the last callback.
+        let owner: RFCOMMConnection
+        let bytes: UnsafeMutablePointer<UInt8>
+        let count: Int
+
+        init(_ packet: Packet, owner: RFCOMMConnection) {
+            self.owner = owner
+            let bytes = UnsafeMutablePointer<UInt8>.allocate(capacity: Packet.overhead + packet.body.count)
+            self.bytes = bytes
+            count = packet.encode(into: bytes)
+        }
+
+        deinit { bytes.deallocate() }
+    }
+
     private final class Reply {
         let id: UUID
         let command: Command
-        let continuation: CheckedContinuation<[Packet], Error>
+        let continuation: AsyncThrowingStream<[Packet], Error>.Continuation
         let silence: Duration
         let isLast: ((Packet) -> Bool)?
         var packets: [Packet] = []
         var silenceTask: Task<Void, Never>?
         var deadlineTask: Task<Void, Never>?
 
-        init(id: UUID, command: Command, continuation: CheckedContinuation<[Packet], Error>,
+        init(id: UUID, command: Command, continuation: AsyncThrowingStream<[Packet], Error>.Continuation,
              silence: Duration, isLast: ((Packet) -> Bool)?) {
             self.id = id
             self.command = command
@@ -117,11 +135,17 @@ final class RFCOMMConnection: NSObject {
         guard !closed else { return }
         closed = true
         let closingChannel = channel
-        channel = nil
         finishOpen(.failure(reason))
+        finishWrite(.failure(reason))
         finishReply(.failure(reason))
-        closingChannel?.setDelegate(nil)
+        detachClosedChannel()
         if !channelAlreadyClosed { closingChannel?.close() }
+    }
+
+    private func detachClosedChannel() {
+        guard closed, outstandingWrites == 0 else { return }
+        channel?.setDelegate(nil)
+        channel = nil
     }
 
     private func finishOpen(_ result: Result<Void, Error>) {
@@ -189,43 +213,87 @@ final class RFCOMMConnection: NSObject {
         return try await operation()
     }
 
-    private func write(_ packet: Packet) throws {
+    private func write(_ packet: Packet) async throws {
         guard let channel, isOpen else { throw TransportError.notOpen }
-        var bytes = packet.encoded()
         let mtu = Int(channel.getMTU())
         guard mtu > 0 else { throw TransportError.notOpen }
+        let box = WriteBox(packet, owner: self)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        let timeout = Task { [weak self] in
+            guard (try? await Task.sleep(until: deadline)) != nil, let self, !closed else { return }
+            close(reason: TransportError.writeFailed(kIOReturnTimeout))
+            onClose?()
+        }
+        defer { timeout.cancel() }
         log.debug("TX \(packet.description, privacy: .public)")
-        try bytes.withUnsafeMutableBytes { buffer in
-            for offset in stride(from: 0, to: buffer.count, by: mtu) {
-                guard !closed else { throw TransportError.notOpen }
-                let length = min(buffer.count - offset, mtu)
-                let result = channel.writeSync(buffer.baseAddress?.advanced(by: offset), length: UInt16(length))
-                guard result == kIOReturnSuccess else { throw TransportError.writeFailed(result) }
+
+        var offset = 0
+        do {
+            while offset < box.count {
+                let length = min(box.count - offset, mtu)
+                try await writeChunk(box, offset: offset, length: length, on: channel)
+                offset += length
             }
+        } catch {
+            // A partially sent frame cannot share the channel with the next request.
+            if !closed, offset > 0 || (error is CancellationError && box.count > mtu) {
+                close(reason: error)
+                onClose?()
+            }
+            throw error
         }
     }
 
-    private func collect(_ packet: Packet, silence: Duration, isLast: ((Packet) -> Bool)? = nil) async throws -> [Packet] {
-        let id = UUID()
-        return try await withTaskCancellationHandler {
+    private func writeChunk(_ box: WriteBox, offset: Int, length: Int, on channel: IOBluetoothRFCOMMChannel) async throws {
+        let id = ObjectIdentifier(box)
+        try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            return try await withCheckedThrowingContinuation { continuation in
-                let pending = Reply(id: id, command: packet.command, continuation: continuation,
-                                    silence: silence, isLast: isLast)
-                reply = pending
-                if isLast != nil { pending.deadlineTask = replyTimer(id: id, after: .seconds(10)) }
-                resetSilenceTimer(pending)
-                do {
-                    try write(packet)
-                } catch {
-                    finishReply(.failure(error))
+            guard !closed else { throw TransportError.notOpen }
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                writeContinuation = (id, continuation)
+                let retained = Unmanaged.passRetained(box)
+                outstandingWrites += 1
+                let result = channel.writeAsync(box.bytes + offset, length: UInt16(length), refcon: retained.toOpaque())
+                if result != kIOReturnSuccess {
+                    retained.release()
+                    outstandingWrites -= 1
+                    finishWrite(.failure(TransportError.writeFailed(result)))
+                    detachClosedChannel()
                 }
             }
         } onCancel: {
             Task { @MainActor in
-                guard self.reply?.id == id else { return }
-                self.finishReply(.failure(CancellationError()))
+                guard self.writeContinuation?.id == id else { return }
+                self.finishWrite(.failure(CancellationError()))
             }
+        }
+    }
+
+    private func finishWrite(_ result: Result<Void, Error>) {
+        let pending = writeContinuation
+        writeContinuation = nil
+        pending?.continuation.resume(with: result)
+    }
+
+    private func collect(_ packet: Packet, silence: Duration, isLast: ((Packet) -> Bool)? = nil) async throws -> [Packet] {
+        let (stream, continuation) = AsyncThrowingStream<[Packet], Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let pending = Reply(id: UUID(), command: packet.command, continuation: continuation,
+                            silence: silence, isLast: isLast)
+        reply = pending
+        do {
+            // Register the reply before writing because it may arrive before write completion.
+            try await write(packet)
+            try Task.checkCancellation()
+            if reply === pending {
+                if isLast != nil { pending.deadlineTask = replyTimer(id: pending.id, after: .seconds(10)) }
+                resetSilenceTimer(pending)
+            }
+            var replies = stream.makeAsyncIterator()
+            guard let packets = try await replies.next() else { throw CancellationError() }
+            return packets
+        } catch {
+            if reply === pending { finishReply(.failure(error)) }
+            throw error
         }
     }
 
@@ -247,26 +315,40 @@ final class RFCOMMConnection: NSObject {
         reply = nil
         pending.silenceTask?.cancel()
         pending.deadlineTask?.cancel()
-        pending.continuation.resume(with: result)
+        switch result {
+        case .success(let packets):
+            pending.continuation.yield(packets)
+            pending.continuation.finish()
+        case .failure(let error):
+            pending.continuation.finish(throwing: error)
+        }
     }
 
     // MARK: Inbound
 
-    fileprivate func received(_ bytes: UnsafeRawBufferPointer) {
+    private func received(_ command: Command, _ body: UnsafeBufferPointer<UInt8>) {
         guard !closed else { return }
-        for packet in parser.feed(bytes) {
-            log.debug("RX \(packet.description, privacy: .public)")
-            if let reply, reply.command == packet.command {
-                reply.packets.append(packet)
-                if (reply.isLast?(packet) ?? true) || reply.packets.count == 32 {
-                    finishReply(.success(reply.packets))
-                } else if self.reply === reply {
-                    resetSilenceTimer(reply)
-                }
-            } else {
-                onPacket?(packet)
+        let packet = Packet(command, body.isEmpty ? [] : Array(body))
+        log.debug("RX \(packet.description, privacy: .public)")
+        if let reply, reply.command == command {
+            reply.packets.append(packet)
+            if (reply.isLast?(packet) ?? true) || reply.packets.count == 32 {
+                finishReply(.success(reply.packets))
+            } else if self.reply === reply {
+                resetSilenceTimer(reply)
             }
+        } else {
+            onPacket?(packet)
         }
+    }
+
+    private func writeCompleted(_ refcon: UnsafeMutableRawPointer, status: IOReturn) {
+        let box = Unmanaged<WriteBox>.fromOpaque(refcon).takeRetainedValue()
+        outstandingWrites -= 1
+        if writeContinuation?.id == ObjectIdentifier(box) {
+            finishWrite(status == kIOReturnSuccess ? .success(()) : .failure(TransportError.writeFailed(status)))
+        }
+        detachClosedChannel()
     }
 
     fileprivate func openCompleted(_ status: IOReturn) {
@@ -291,7 +373,17 @@ extension RFCOMMConnection: IOBluetoothRFCOMMChannelDelegate {
         // The buffer belongs to IOBluetooth and is consumed synchronously on its callback thread.
         nonisolated(unsafe) let callbackPointer = dataPointer
         MainActor.assumeIsolated {
-            received(UnsafeRawBufferPointer(start: callbackPointer, count: dataLength))
+            guard !closed else { return }
+            parser.feed(UnsafeRawBufferPointer(start: callbackPointer, count: dataLength)) { command, body in
+                received(command, body)
+            }
+        }
+    }
+
+    nonisolated func rfcommChannelWriteComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel!, refcon: UnsafeMutableRawPointer!, status: IOReturn) {
+        nonisolated(unsafe) let callbackRefcon = refcon
+        MainActor.assumeIsolated {
+            if let callbackRefcon { writeCompleted(callbackRefcon, status: status) }
         }
     }
 
