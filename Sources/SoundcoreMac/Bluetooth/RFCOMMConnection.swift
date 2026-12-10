@@ -7,6 +7,7 @@ let log = Logger(subsystem: "dev.kakushin.kyomei", category: "bluetooth")
 
 enum TransportError: LocalizedError {
     case openFailed(IOReturn)
+    case openTimedOut
     case notOpen
     case writeFailed(IOReturn)
     case timedOut(Command)
@@ -14,6 +15,7 @@ enum TransportError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .openFailed(let r): "Could not open the control channel (0x\(String(UInt32(bitPattern: r), radix: 16)))."
+        case .openTimedOut: "The headphones did not open the control channel in time."
         case .notOpen: "The headphones are not connected."
         case .writeFailed(let r): "Bluetooth write failed (0x\(String(UInt32(bitPattern: r), radix: 16)))."
         case .timedOut(let c): "The headphones did not answer command \(c)."
@@ -37,14 +39,30 @@ final class RFCOMMConnection: NSObject {
     private var channel: IOBluetoothRFCOMMChannel?
     private var parser = PacketStreamParser()
     private var openContinuation: CheckedContinuation<Void, Error>?
-    private var waiters: [Waiter] = []
-    private var queueTail: Task<Void, Never>?
+    private var openTimeoutTask: Task<Void, Never>?
+    private var reply: Reply?
+    private var requestInFlight = false
+    private var requestQueue: [CheckedContinuation<Void, Never>] = []
     private var closed = false
 
-    private struct Waiter {
+    private final class Reply {
         let id: UUID
         let command: Command
-        let continuation: CheckedContinuation<Packet?, Never>
+        let continuation: CheckedContinuation<[Packet], Error>
+        let silence: Duration
+        let isLast: ((Packet) -> Bool)?
+        var packets: [Packet] = []
+        var silenceTask: Task<Void, Never>?
+        var deadlineTask: Task<Void, Never>?
+
+        init(id: UUID, command: Command, continuation: CheckedContinuation<[Packet], Error>,
+             silence: Duration, isLast: ((Packet) -> Bool)?) {
+            self.id = id
+            self.command = command
+            self.continuation = continuation
+            self.silence = silence
+            self.isLast = isLast
+        }
     }
 
     init(device: IOBluetoothDevice, channelID: BluetoothRFCOMMChannelID) {
@@ -55,31 +73,63 @@ final class RFCOMMConnection: NSObject {
     var isOpen: Bool { channel?.isOpen() == true && !closed }
 
     func open() async throws {
-        if !device.isConnected() {
-            // Baseband connection first; the earbuds are usually already connected for audio.
-            let r = device.openConnection()
-            if r != kIOReturnSuccess { throw TransportError.openFailed(r) }
-        }
-        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-            openContinuation = c
-            var ch: IOBluetoothRFCOMMChannel?
-            let r = device.openRFCOMMChannelAsync(&ch, withChannelID: channelID, delegate: self)
-            if r != kIOReturnSuccess {
-                openContinuation = nil
-                c.resume(throwing: TransportError.openFailed(r))
-            } else {
-                channel = ch
+        try Task.checkCancellation()
+        guard device.isConnected(), !closed, openContinuation == nil else { throw TransportError.notOpen }
+        if isOpen { return }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                openContinuation = c
+                let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+                openTimeoutTask = Task { [weak self] in
+                    guard (try? await Task.sleep(until: deadline)) != nil else { return }
+                    self?.close(reason: TransportError.openTimedOut)
+                }
+                var openedChannel: IOBluetoothRFCOMMChannel?
+                let result = device.openRFCOMMChannelAsync(&openedChannel, withChannelID: channelID, delegate: self)
+                // IOBluetooth can complete the open before returning its channel out-parameter.
+                if closed {
+                    openedChannel?.setDelegate(nil)
+                    openedChannel?.close()
+                    return
+                }
+                channel = openedChannel
+                if result != kIOReturnSuccess {
+                    close(reason: TransportError.openFailed(result))
+                } else if isOpen {
+                    finishOpen(.success(()))
+                }
             }
+        } onCancel: {
+            Task { @MainActor in
+                guard self.openContinuation != nil else { return }
+                self.close(reason: CancellationError())
+            }
+        }
+        if Task.isCancelled {
+            close()
+            throw CancellationError()
         }
     }
 
-    func close() {
+    func close() { close(reason: TransportError.notOpen) }
+
+    private func close(reason: Error, channelAlreadyClosed: Bool = false) {
         guard !closed else { return }
         closed = true
-        channel?.setDelegate(nil)
-        channel?.close()
+        let closingChannel = channel
         channel = nil
-        failAllWaiters()
+        finishOpen(.failure(reason))
+        finishReply(.failure(reason))
+        closingChannel?.setDelegate(nil)
+        if !channelAlreadyClosed { closingChannel?.close() }
+    }
+
+    private func finishOpen(_ result: Result<Void, Error>) {
+        let pending = openContinuation
+        openContinuation = nil
+        openTimeoutTask?.cancel()
+        openTimeoutTask = nil
+        pending?.resume(with: result)
     }
 
     // MARK: Requests
@@ -87,86 +137,132 @@ final class RFCOMMConnection: NSObject {
     /// Sends a packet and returns the device's response with the same command.
     @discardableResult
     func request(_ packet: Packet) async throws -> Packet {
-        try await serialized { [weak self] in
-            guard let self else { throw TransportError.notOpen }
-            for attempt in 1...3 {
-                try self.write(packet)
-                if let response = await self.wait(for: packet.command, timeout: 0.5 * Double(attempt)) {
-                    return response
-                }
-                guard self.isOpen else { throw TransportError.notOpen }
+        try await serialized {
+            try await sendWithRetries(packet)
+        }
+    }
+
+    /// Sends a logical sequence of packets atomically without interleaving other requests.
+    func requestBatch(_ packets: [Packet]) async throws {
+        try await serialized {
+            for packet in packets {
+                try Task.checkCancellation()
+                _ = try await sendWithRetries(packet)
+            }
+        }
+    }
+
+    private func sendWithRetries(_ packet: Packet) async throws -> Packet {
+        for attempt in 1...3 {
+            do {
+                let packets = try await collect(packet, silence: .milliseconds(500 * attempt))
+                return packets[0]
+            } catch TransportError.timedOut {
+                if attempt == 3 { break }
                 log.debug("retrying \(packet.command.description, privacy: .public) (\(attempt))")
             }
-            throw TransportError.timedOut(packet.command)
         }
+        throw TransportError.timedOut(packet.command)
     }
 
-    /// Sends a packet and collects responses until `isLast` returns true or 2 s pass in silence.
+    /// Collects all matching pages until the last page, 2 s of silence, or a 10 s deadline.
     func requestMany(_ packet: Packet, isLast: @escaping (Packet) -> Bool) async throws -> [Packet] {
-        try await serialized { [weak self] in
-            guard let self else { throw TransportError.notOpen }
-            try self.write(packet)
-            var responses: [Packet] = []
-            while responses.count < 32, let p = await self.wait(for: packet.command, timeout: 2) {
-                responses.append(p)
-                if isLast(p) { break }
-            }
-            if responses.isEmpty { throw TransportError.timedOut(packet.command) }
-            return responses
+        try await serialized {
+            try await collect(packet, silence: .seconds(2), isLast: isLast)
         }
     }
 
-    private func serialized<T: Sendable>(_ operation: @escaping @MainActor () async throws -> T) async throws -> T {
-        let previous = queueTail
-        let task = Task { @MainActor () async throws -> T in
-            await previous?.value
-            return try await operation()
+    private func serialized<T>(_ operation: () async throws -> T) async throws -> T {
+        if requestInFlight {
+            await withCheckedContinuation { requestQueue.append($0) }
+        } else {
+            requestInFlight = true
         }
-        queueTail = Task { _ = try? await task.value }
-        return try await task.value
+        defer {
+            if requestQueue.isEmpty {
+                requestInFlight = false
+            } else {
+                requestQueue.removeFirst().resume()
+            }
+        }
+        try Task.checkCancellation()
+        return try await operation()
     }
 
     private func write(_ packet: Packet) throws {
         guard let channel, isOpen else { throw TransportError.notOpen }
-        let bytes = packet.encoded()
-        let mtu = max(Int(channel.getMTU()), 32)
+        var bytes = packet.encoded()
+        let mtu = Int(channel.getMTU())
+        guard mtu > 0 else { throw TransportError.notOpen }
         log.debug("TX \(packet.description, privacy: .public)")
-        var offset = 0
-        while offset < bytes.count {
-            var chunk = Array(bytes[offset..<min(bytes.count, offset + mtu)])
-            let r = chunk.withUnsafeMutableBytes { buf in
-                channel.writeSync(buf.baseAddress, length: UInt16(buf.count))
-            }
-            if r != kIOReturnSuccess { throw TransportError.writeFailed(r) }
-            offset += chunk.count
-        }
-    }
-
-    private func wait(for command: Command, timeout: TimeInterval) async -> Packet? {
-        await withCheckedContinuation { (c: CheckedContinuation<Packet?, Never>) in
-            let id = UUID()
-            waiters.append(Waiter(id: id, command: command, continuation: c))
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(timeout))
-                guard let self, let i = self.waiters.firstIndex(where: { $0.id == id }) else { return }
-                self.waiters.remove(at: i).continuation.resume(returning: nil)
+        try bytes.withUnsafeMutableBytes { buffer in
+            for offset in stride(from: 0, to: buffer.count, by: mtu) {
+                guard !closed else { throw TransportError.notOpen }
+                let length = min(buffer.count - offset, mtu)
+                let result = channel.writeSync(buffer.baseAddress?.advanced(by: offset), length: UInt16(length))
+                guard result == kIOReturnSuccess else { throw TransportError.writeFailed(result) }
             }
         }
     }
 
-    private func failAllWaiters() {
-        let pending = waiters
-        waiters.removeAll()
-        pending.forEach { $0.continuation.resume(returning: nil) }
+    private func collect(_ packet: Packet, silence: Duration, isLast: ((Packet) -> Bool)? = nil) async throws -> [Packet] {
+        let id = UUID()
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                let pending = Reply(id: id, command: packet.command, continuation: continuation,
+                                    silence: silence, isLast: isLast)
+                reply = pending
+                if isLast != nil { pending.deadlineTask = replyTimer(id: id, after: .seconds(10)) }
+                resetSilenceTimer(pending)
+                do {
+                    try write(packet)
+                } catch {
+                    finishReply(.failure(error))
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in
+                guard self.reply?.id == id else { return }
+                self.finishReply(.failure(CancellationError()))
+            }
+        }
+    }
+
+    private func resetSilenceTimer(_ pending: Reply) {
+        pending.silenceTask?.cancel()
+        pending.silenceTask = replyTimer(id: pending.id, after: pending.silence)
+    }
+
+    private func replyTimer(id: UUID, after duration: Duration) -> Task<Void, Never> {
+        let deadline = ContinuousClock.now.advanced(by: duration)
+        return Task { [weak self] in
+            guard (try? await Task.sleep(until: deadline)) != nil, let self, let reply, reply.id == id else { return }
+            finishReply(reply.packets.isEmpty ? .failure(TransportError.timedOut(reply.command)) : .success(reply.packets))
+        }
+    }
+
+    private func finishReply(_ result: Result<[Packet], Error>) {
+        guard let pending = reply else { return }
+        reply = nil
+        pending.silenceTask?.cancel()
+        pending.deadlineTask?.cancel()
+        pending.continuation.resume(with: result)
     }
 
     // MARK: Inbound
 
-    fileprivate func received(_ bytes: [UInt8]) {
+    fileprivate func received(_ bytes: UnsafeRawBufferPointer) {
+        guard !closed else { return }
         for packet in parser.feed(bytes) {
             log.debug("RX \(packet.description, privacy: .public)")
-            if let i = waiters.firstIndex(where: { $0.command == packet.command }) {
-                waiters.remove(at: i).continuation.resume(returning: packet)
+            if let reply, reply.command == packet.command {
+                reply.packets.append(packet)
+                if (reply.isLast?(packet) ?? true) || reply.packets.count == 32 {
+                    finishReply(.success(reply.packets))
+                } else if self.reply === reply {
+                    resetSilenceTimer(reply)
+                }
             } else {
                 onPacket?(packet)
             }
@@ -174,30 +270,29 @@ final class RFCOMMConnection: NSObject {
     }
 
     fileprivate func openCompleted(_ status: IOReturn) {
-        guard let c = openContinuation else { return }
-        openContinuation = nil
+        guard openContinuation != nil else { return }
         if status == kIOReturnSuccess {
-            c.resume()
+            finishOpen(.success(()))
         } else {
-            channel = nil
-            c.resume(throwing: TransportError.openFailed(status))
+            close(reason: TransportError.openFailed(status))
         }
     }
 
     fileprivate func channelClosed() {
-        let wasClosed = closed
-        closed = true
-        channel = nil
-        openCompleted(kIOReturnNotOpen)
-        failAllWaiters()
-        if !wasClosed { onClose?() }
+        guard !closed else { return }
+        let wasOpening = openContinuation != nil
+        close(reason: TransportError.notOpen, channelAlreadyClosed: true)
+        if !wasOpening { onClose?() }
     }
 }
 
 extension RFCOMMConnection: IOBluetoothRFCOMMChannelDelegate {
     nonisolated func rfcommChannelData(_ rfcommChannel: IOBluetoothRFCOMMChannel!, data dataPointer: UnsafeMutableRawPointer!, length dataLength: Int) {
-        let bytes = Array(UnsafeRawBufferPointer(start: dataPointer, count: dataLength))
-        MainActor.assumeIsolated { received(bytes) }
+        // The buffer belongs to IOBluetooth and is consumed synchronously on its callback thread.
+        nonisolated(unsafe) let callbackPointer = dataPointer
+        MainActor.assumeIsolated {
+            received(UnsafeRawBufferPointer(start: callbackPointer, count: dataLength))
+        }
     }
 
     nonisolated func rfcommChannelOpenComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel!, status error: IOReturn) {

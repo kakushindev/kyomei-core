@@ -26,7 +26,7 @@ struct SoundModesView: View {
         }
     }
 
-    private func update(_ change: @escaping (inout SoundModes) -> Void) {
+    private func update(_ change: (inout SoundModes) -> Void) {
         controller.updateSoundModes(change)
     }
 
@@ -134,7 +134,7 @@ struct SoundModesView: View {
         .glassPanel()
     }
 
-    private func cycleToggle(_ mode: AmbientSoundMode, _ on: Bool, _ make: @escaping (Bool) -> AmbientSoundModeCycle) -> some View {
+    private func cycleToggle(_ mode: AmbientSoundMode, _ on: Bool, _ make: @escaping @MainActor @Sendable (Bool) -> AmbientSoundModeCycle) -> some View {
         Toggle(isOn: Binding(get: { on }, set: { controller.setSoundModeCycle(make($0)) })) {
             Label(mode.title, systemImage: mode.symbol)
         }
@@ -153,7 +153,7 @@ struct SoundModesView: View {
         }
     }
 
-    private func toggle(_ title: String, _ detail: String?, _ value: Bool, _ set: @escaping (Bool) -> Void) -> some View {
+    private func toggle(_ title: String, _ detail: String?, _ value: Bool, _ set: @escaping @MainActor @Sendable (Bool) -> Void) -> some View {
         Toggle(isOn: Binding(get: { value }, set: set)) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -164,7 +164,7 @@ struct SoundModesView: View {
     }
 
     @ViewBuilder
-    private func editableLevel(_ value: UInt8, _ style: LevelStyle, _ tint: Color, _ set: @escaping (UInt8) -> Void) -> some View {
+    private func editableLevel(_ value: UInt8, _ style: LevelStyle, _ tint: Color, _ set: @escaping @MainActor @Sendable (UInt8) -> Void) -> some View {
         switch style {
         case .numeric(let range):
             LevelPills(range: range, value: min(range.upperBound, max(range.lowerBound, value)), tint: tint, onChange: set)

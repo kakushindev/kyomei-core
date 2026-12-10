@@ -147,8 +147,18 @@ private struct PresetChip: View {
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 6) {
-                EqualizerCurve(tenths: tenths, showGrid: false)
-                    .frame(height: 22)
+                ZStack {
+                    EqualizerSparkline(tenths: tenths, closed: true)
+                        .fill(LinearGradient(
+                            colors: [Color.accentColor.opacity(0.28), Color.accentColor.opacity(0.02)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ))
+                    EqualizerSparkline(tenths: tenths)
+                        .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                }
+                .frame(height: 22)
+                .accessibilityHidden(true)
                 Text(title)
                     .font(.callout.weight(isSelected ? .semibold : .regular))
                     .lineLimit(1)

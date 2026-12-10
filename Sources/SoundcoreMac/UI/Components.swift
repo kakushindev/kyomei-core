@@ -5,31 +5,58 @@ import SwiftUI
 
 /// The headphones floating above a sound field that visualises the current mode: rings collapse
 /// inward for noise cancelling, radiate outward for transparency and rest for normal. Drawn with
-/// a single Canvas at 30 fps and paused whenever the window is hidden or Reduce Motion is on.
+/// a single Canvas at 30 fps and paused whenever the window is unfocused/hidden, in normal mode,
+/// disconnected, or Reduce Motion is on.
 struct DeviceStage: View {
     let mode: AmbientSoundMode?
     let isHeadphones: Bool
     var isConnected = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ViewState private var visible = true
+    @ViewState private var visible = false
+
+    private var isPaused: Bool {
+        !visible || reduceMotion || !isConnected || mode == .normal || mode == nil
+    }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || !visible || !isConnected)) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            ZStack {
-                if let mode {
-                    SoundField(mode: mode, time: t)
-                        .id(mode)
-                        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+        ZStack {
+            // Stationary radial halo + soft glow behind the icon (never redrawn at 30 fps).
+            if let mode {
+                let tint = mode.tint
+                Circle()
+                    .fill(
+                        EllipticalGradient(
+                            stops: [
+                                .init(color: tint.opacity(0.42), location: 0),
+                                .init(color: tint.opacity(0.20), location: 0.4),
+                                .init(color: tint.opacity(0), location: 1),
+                            ],
+                            center: .center,
+                            startRadiusFraction: 0,
+                            endRadiusFraction: 0.5
+                        )
+                    )
+                    .aspectRatio(1, contentMode: .fit)
+                    .id(mode)
+                    .transition(.opacity)
+            }
+
+            TimelineView(.animation(minimumInterval: 1 / 30, paused: isPaused)) { timeline in
+                let t = timeline.date.timeIntervalSinceReferenceDate
+                ZStack {
+                    if let mode {
+                        SoundField(mode: mode, time: t)
+                            .id(mode)
+                            .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    }
+                    Image(systemName: isHeadphones ? "headphones" : "earbuds")
+                        .font(.system(size: isHeadphones ? 78 : 86, weight: .light))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(.primary)
+                        .offset(y: isPaused ? 0 : sin(t * 1.3) * 3)
+                        .opacity(isConnected ? 1 : 0.35)
                 }
-                Image(systemName: isHeadphones ? "headphones" : "earbuds")
-                    .font(.system(size: isHeadphones ? 78 : 86, weight: .light))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(.primary)
-                    .shadow(color: (mode?.tint ?? .clear).opacity(0.45), radius: 22, y: 6)
-                    .offset(y: reduceMotion ? 0 : sin(t * 1.3) * 3)
-                    .opacity(isConnected ? 1 : 0.35)
             }
         }
         .animation(.smooth(duration: 0.5), value: mode)
@@ -49,9 +76,6 @@ private struct SoundField: View {
             let minR = maxR * 0.34
             let tint = mode.tint
 
-            context.fill(Path(ellipseIn: CGRect(x: c.x - maxR, y: c.y - maxR, width: maxR * 2, height: maxR * 2)),
-                         with: .radialGradient(Gradient(colors: [tint.opacity(0.32), tint.opacity(0)]),
-                                               center: c, startRadius: 0, endRadius: maxR))
             let rings = 4
             for i in 0..<rings {
                 let p = (time * 0.32 + Double(i) / Double(rings)).truncatingRemainder(dividingBy: 1)
@@ -66,7 +90,7 @@ private struct SoundField: View {
                     alpha = sin(p * .pi) * 0.5
                     width = 1.5 + p * 1.5
                 case .normal:
-                    r = minR + (maxR - minR) * Double(i + 1) / Double(rings + 1) * (1 + 0.015 * sin(time * 1.4 + Double(i)))
+                    r = minR + (maxR - minR) * Double(i + 1) / Double(rings + 1)
                     alpha = 0.16
                     width = 1
                 }
@@ -94,7 +118,6 @@ struct BatteryTile: View {
                     Image(systemName: "bolt.fill")
                         .font(.caption)
                         .foregroundStyle(.green)
-                        .symbolEffect(.pulse, options: .repeating)
                 }
             }
             Text(battery.map { "\($0.percent)%" } ?? "—")
@@ -345,12 +368,11 @@ struct EqualizerCurve: View {
                 startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
             context.stroke(curve, with: .color(tint), style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
         }
-        .animation(.smooth, value: tenths)
         .accessibilityHidden(true)
     }
 
     /// Catmull-Rom spline converted to cubic Béziers.
-    static func smoothPath(_ p: [CGPoint]) -> Path {
+    nonisolated static func smoothPath(_ p: [CGPoint]) -> Path {
         var path = Path()
         path.move(to: p[0])
         for i in 0..<(p.count - 1) {
@@ -360,6 +382,31 @@ struct EqualizerCurve: View {
                           control2: CGPoint(x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6))
         }
         return path
+    }
+}
+
+/// Pure vector sparkline for EQ preset chips (no Canvas / RenderBox backing layer).
+struct EqualizerSparkline: Shape {
+    let tenths: [Int16]
+    var range: ClosedRange<Double> = -60...60
+    var closed = false
+
+    func path(in rect: CGRect) -> Path {
+        guard tenths.count > 1 else { return Path() }
+        let span = range.upperBound - range.lowerBound
+        let points = tenths.enumerated().map { i, v -> CGPoint in
+            let x = rect.minX + rect.width * CGFloat(i) / CGFloat(tenths.count - 1)
+            let clamped = min(range.upperBound, max(range.lowerBound, Double(v)))
+            let y = rect.minY + rect.height * (1 - (clamped - range.lowerBound) / span)
+            return CGPoint(x: x, y: y)
+        }
+        var curve = EqualizerCurve.smoothPath(points)
+        if closed {
+            curve.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            curve.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+            curve.closeSubpath()
+        }
+        return curve
     }
 }
 

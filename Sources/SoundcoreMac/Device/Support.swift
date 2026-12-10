@@ -59,12 +59,12 @@ final class BatteryMonitor {
         set { UserDefaults.standard.set(newValue, forKey: "lowBatteryNotifications") }
     }
 
-    func update(state: DeviceState, deviceName: String) {
+    func update(state: DeviceState, deviceName: String, deviceKey: String = "") {
         if let right = state.right {
-            check("left", state.left, deviceName: deviceName, part: "Left earbud")
-            check("right", right, deviceName: deviceName, part: "Right earbud")
+            check("\(deviceKey):left", state.left, deviceName: deviceName, part: "Left earbud")
+            check("\(deviceKey):right", right, deviceName: deviceName, part: "Right earbud")
         } else {
-            check("main", state.left, deviceName: deviceName, part: "Battery")
+            check("\(deviceKey):main", state.left, deviceName: deviceName, part: "Battery")
         }
     }
 
@@ -95,8 +95,11 @@ final class BatteryMonitor {
 /// seconds so slider drags do not burn the reload budget.
 @MainActor
 final class WidgetBridge {
+    private static let io = DispatchQueue(label: "dev.kakushin.kyomei.widget-io", qos: .utility)
     private var last: WidgetSnapshot?
-    private var reloadTask: Task<Void, Never>?
+    private var saving: WidgetSnapshot?
+    private var pending: WidgetSnapshot?
+    private var debounceTask: Task<Void, Never>?
 
     func publish(state: DeviceState?, profile: DeviceProfile?, name: String, equalizerName: String?) {
         func level(_ b: Battery?) -> WidgetSnapshot.Level? { b.map { .init(percent: $0.percent, isCharging: $0.isCharging) } }
@@ -105,23 +108,68 @@ final class WidgetBridge {
             left: level(state?.left), right: level(state?.right), caseLevel: level(state?.caseBattery),
             ambientMode: state?.soundModes?.ambient.rawValue,
             availableModes: profile?.soundModes?.ambientModes.map(\.rawValue) ?? [],
-            equalizerName: equalizerName, updated: .now)
-        if state == nil, let last {
+            equalizerName: equalizerName, updated: .distantPast)
+        if state == nil, let previous = pending ?? saving ?? last {
             // Keep the last known levels so the widget can show them greyed out.
-            snapshot = WidgetSnapshot(deviceName: last.deviceName, isConnected: false, isHeadphones: last.isHeadphones,
-                                      left: last.left, right: last.right, caseLevel: last.caseLevel, ambientMode: nil,
-                                      availableModes: [], equalizerName: last.equalizerName, updated: .now)
+            snapshot = WidgetSnapshot(deviceName: previous.deviceName, isConnected: false, isHeadphones: previous.isHeadphones,
+                                      left: previous.left, right: previous.right, caseLevel: previous.caseLevel, ambientMode: nil,
+                                      availableModes: [], equalizerName: previous.equalizerName, updated: .distantPast)
         }
-        var comparable = snapshot
-        comparable.updated = last?.updated ?? snapshot.updated
-        guard comparable != last else { return }
-        last = snapshot
-        try? snapshot.save()
-        reloadTask?.cancel()
-        reloadTask = Task {
-            try? await Task.sleep(for: .seconds(1.5))
-            guard !Task.isCancelled else { return }
-            WidgetCenter.shared.reloadAllTimelines()
+        if let pending, snapshot.contentEquals(pending) { return }
+
+        debounceTask?.cancel()
+        debounceTask = nil
+        pending = nil
+        if let current = saving ?? last, snapshot.contentEquals(current) { return }
+
+        pending = snapshot
+        debounceTask = Task { [weak self] in
+            guard (try? await Task.sleep(for: .seconds(1.5))) != nil, let self else { return }
+            debounceTask = nil
+            await savePending()
+        }
+    }
+
+    private func savePending() async {
+        guard saving == nil else { return }
+        while debounceTask == nil, let snapshot = pending {
+            pending = nil
+            if let last, snapshot.contentEquals(last) { continue }
+            saving = snapshot
+            let committed: WidgetSnapshot? = await withCheckedContinuation { continuation in
+                Self.io.async {
+                    var snapshot = snapshot
+                    snapshot.updated = .now
+                    do {
+                        try snapshot.save()
+                        continuation.resume(returning: snapshot)
+                    } catch {
+                        continuation.resume(returning: nil)
+                    }
+                }
+            }
+            saving = nil
+            if let committed {
+                last = committed
+                WidgetCenter.shared.reloadTimelines(ofKind: "SoundcoreBattery")
+            }
+        }
+    }
+
+    /// Drains any pending debounced snapshot synchronously before app termination.
+    func flushSync() {
+        debounceTask?.cancel()
+        debounceTask = nil
+        let snapshot = pending
+        pending = nil
+        Self.io.sync {
+            guard var snapshot else { return }
+            snapshot.updated = .now
+            try? snapshot.save()
+        }
+        if let snapshot {
+            last = snapshot
+            WidgetCenter.shared.reloadTimelines(ofKind: "SoundcoreBattery")
         }
     }
 }

@@ -9,7 +9,7 @@ import SwiftUI
 enum SnapshotRenderer {
     static func runIfRequested() -> Bool {
         guard let dir = ProcessInfo.processInfo.environment["SOUNDCORE_SNAPSHOT"] else { return false }
-        let controller = AppDelegate.controller
+        let controller = AppDelegate.shared.controller
         RenderStyle.solidPanels = ProcessInfo.processInfo.environment["SOUNDCORE_SNAPSHOT_SOLID"] == "1"
         let samples: [(String, DeviceModel, String, String)] = [
             ("r60i", .d1202, "soundcore R60i NC", r60i),
@@ -47,7 +47,7 @@ enum SnapshotRenderer {
                 }
             }
         }
-        exit(0)
+        return true
     }
 
     private static func render<V: View>(_ view: V, size: CGSize, dark: Bool, to url: URL) {
@@ -55,6 +55,12 @@ enum SnapshotRenderer {
             .background(Color(nsColor: .windowBackgroundColor)))
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
                               backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = host
         window.orderFrontRegardless()
@@ -65,7 +71,6 @@ enum SnapshotRenderer {
         guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
         host.cacheDisplay(in: host.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
-        window.orderOut(nil)
     }
 
     private static func bytes(_ s: String) -> [UInt8] {

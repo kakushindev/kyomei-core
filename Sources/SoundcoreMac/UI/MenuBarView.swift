@@ -1,30 +1,8 @@
 import SoundcoreKit
 import SwiftUI
 
-struct MenuBarLabel: View {
-    @Environment(DeviceController.self) private var controller
-    @Environment(\.openWindow) private var openWindow
-    @AppStorage("showBatteryInMenuBar") private var showBattery = true
-
-    var body: some View {
-        let symbol = controller.state?.model.isHeadphones == true ? "headphones" : "earbuds"
-        Group {
-            if let s = controller.state, controller.status == .connected {
-                Image(systemName: symbol)
-                if showBattery { Text("\(s.lowestPercent)%") }
-            } else {
-                Image(systemName: symbol).opacity(0.5)
-            }
-        }
-        // The menu bar label always exists, so it lends `openWindow` to AppKit code.
-        .onAppear { AppDelegate.openMainWindow = { [openWindow] in openWindow(id: "main") } }
-    }
-}
-
 struct MenuBarView: View {
     @Environment(DeviceController.self) private var controller
-    @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -98,13 +76,13 @@ struct MenuBarView: View {
 
             HStack {
                 Button("Open \(Brand.name)") {
-                    openWindow(id: "main")
-                    NSApp.activate(ignoringOtherApps: true)
+                    AppDelegate.shared.closePopover()
+                    AppDelegate.shared.showMainWindow()
                 }
                 Spacer()
                 Button {
-                    openSettings()
-                    NSApp.activate(ignoringOtherApps: true)
+                    AppDelegate.shared.closePopover()
+                    AppDelegate.shared.showSettingsWindow()
                 } label: {
                     Image(systemName: "gearshape")
                 }
@@ -145,7 +123,7 @@ struct MenuBarView: View {
         }
     }
 
-    private func quickToggle(_ title: String, _ symbol: String, _ on: Bool, _ set: @escaping (Bool) -> Void) -> some View {
+    private func quickToggle(_ title: String, _ symbol: String, _ on: Bool, _ set: @escaping @MainActor @Sendable (Bool) -> Void) -> some View {
         HStack {
             Label(title, systemImage: symbol)
             Spacer()
@@ -168,8 +146,8 @@ struct MenuBarView: View {
 
 struct AppSettingsView: View {
     @Environment(DeviceController.self) private var controller
-    @AppStorage("showBatteryInMenuBar") private var showBattery = true
-    @AppStorage("showInDock") private var showInDock = true
+    @AppStorage(AppDelegate.showBatteryInMenuBarKey) private var showBattery = true
+    @AppStorage(AppDelegate.showInDockKey) private var showInDock = true
     @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = .system
     @ViewState private var launchAtLogin = LaunchAtLogin.isEnabled
     @ViewState private var notifications = true
@@ -182,7 +160,7 @@ struct AppSettingsView: View {
                     ForEach(AppAppearance.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                .onChange(of: appearance) { _, new in withAnimation(.smooth) { new.apply() } }
+                .onChange(of: appearance) { _, new in withAnimation(.smooth) { AppDelegate.shared.applyAppearance(new) } }
             } footer: {
                 Text("System follows the macOS light or dark setting.")
             }
@@ -199,8 +177,9 @@ struct AppSettingsView: View {
                     }
                 if let loginError { Text(loginError).font(.caption).foregroundStyle(.red) }
                 Toggle("Show in Dock", isOn: $showInDock)
-                    .onChange(of: showInDock) { _, on in AppDelegate.applyActivationPolicy(showInDock: on) }
+                    .onChange(of: showInDock) { _, on in AppDelegate.shared.applyActivationPolicy(showInDock: on) }
                 Toggle("Show Battery Level in Menu Bar", isOn: $showBattery)
+                    .onChange(of: showBattery) { _, _ in AppDelegate.shared.updateStatusItem() }
             }
             Section {
                 Toggle("Low Battery Notifications", isOn: $notifications)

@@ -40,32 +40,72 @@ func batteryTint(_ battery: Battery?) -> Color {
 
 // MARK: - Glass
 
+#if DEBUG
 /// Debug-only switch used by the snapshot renderer (SOUNDCORE_SNAPSHOT_SOLID=1).
 enum RenderStyle {
     nonisolated(unsafe) static var solidPanels = false
 }
+#endif
+
+enum GlassPanelStyle {
+    /// Lightweight native card surface for scrolled content (avoids per-card Liquid Glass IOSurfaces).
+    case card
+    /// Floating chrome (toasts, overlays, interactive sidebar controls) using Liquid Glass on macOS 26+.
+    case floating
+}
 
 extension View {
-    /// Liquid Glass panel on macOS 26+, translucent material before that.
+    /// Surface panel: true Liquid Glass on macOS 26+ for floating/interactive chrome, and a crisp
+    /// lightweight native card surface for scrolled content.
     @ViewBuilder
-    func glassPanel(cornerRadius: CGFloat = 20, tint: Color? = nil, interactive: Bool = false) -> some View {
+    func glassPanel(
+        cornerRadius: CGFloat = 20,
+        tint: Color? = nil,
+        interactive: Bool = false,
+        style: GlassPanelStyle = .card
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        #if DEBUG
         if RenderStyle.solidPanels {
             // Offscreen captures cannot composite glass; draw a solid stand-in instead.
             self
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
-                }
-        } else if #available(macOS 26.0, *) {
-            self.glassEffect(Glass.regular.tint(tint?.opacity(0.18)).interactive(interactive),
-                             in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .background(Color(nsColor: .controlBackgroundColor), in: shape)
+                .overlay { shape.strokeBorder(Color.primary.opacity(0.1), lineWidth: 1) }
+        } else {
+            glassPanelSurface(shape: shape, tint: tint, interactive: interactive, style: style)
+        }
+        #else
+        glassPanelSurface(shape: shape, tint: tint, interactive: interactive, style: style)
+        #endif
+    }
+
+    @ViewBuilder
+    private func glassPanelSurface(
+        shape: RoundedRectangle,
+        tint: Color?,
+        interactive: Bool,
+        style: GlassPanelStyle
+    ) -> some View {
+        if interactive || style == .floating {
+            if #available(macOS 26.0, *) {
+                self.glassEffect(Glass.regular.tint(tint?.opacity(0.18)).interactive(interactive), in: shape)
+            } else {
+                self
+                    .background(.regularMaterial, in: shape)
+                    .overlay { shape.strokeBorder(.white.opacity(0.12), lineWidth: 1) }
+            }
         } else {
             self
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .background {
+                    ZStack {
+                        shape.fill(.quaternary.opacity(0.28))
+                        if let tint {
+                            shape.fill(tint.opacity(0.07))
+                        }
+                    }
+                }
                 .overlay {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(.white.opacity(0.12), lineWidth: 1)
+                    shape.strokeBorder(tint?.opacity(0.22) ?? Color.primary.opacity(0.08), lineWidth: 1)
                 }
         }
     }
@@ -103,49 +143,109 @@ struct PanelTitle: View {
 
 // MARK: - Visibility
 
-/// True while the hosting window is on screen and not fully covered. Used to pause continuous
-/// animations so a hidden window costs nothing.
+/// True while the hosting window is on screen, unminimized, and the app is active. Used to pause
+/// continuous animations so an occluded, minimized, or unfocused window costs nothing.
 struct WindowVisibilityReader: NSViewRepresentable {
     @Binding var isVisible: Bool
 
-    func makeNSView(context: Context) -> NSView {
+    func makeNSView(context: Context) -> VisibilityView {
         let view = VisibilityView()
+        let binding = $isVisible
         view.onChange = { visible in
-            DispatchQueue.main.async { if isVisible != visible { isVisible = visible } }
+            if binding.wrappedValue != visible {
+                binding.wrappedValue = visible
+            }
         }
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func updateNSView(_ nsView: VisibilityView, context: Context) {
+        let binding = $isVisible
+        nsView.onChange = { visible in
+            if binding.wrappedValue != visible {
+                binding.wrappedValue = visible
+            }
+        }
+        nsView.syncIfNeeded(currentValue: isVisible)
+    }
+
+    static func dismantleNSView(_ nsView: VisibilityView, coordinator: ()) {
+        nsView.detach()
+    }
 
     final class VisibilityView: NSView {
         var onChange: ((Bool) -> Void)?
-        private var token: NSObjectProtocol?
+        private var lastReported: Bool?
+        private var pendingTask: Task<Void, Never>?
 
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if let token { NotificationCenter.default.removeObserver(token) }
-            guard let window else {
-                onChange?(false)
-                return
-            }
-            token = NotificationCenter.default.addObserver(
-                forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
-            ) { [weak self] _ in
-                self?.report()
-            }
-            report()
+        deinit {
+            NotificationCenter.default.removeObserver(self)
         }
 
-        private func report() {
-            onChange?(window?.occlusionState.contains(.visible) ?? false)
+        func detach() {
+            pendingTask?.cancel()
+            pendingTask = nil
+            onChange = nil
+            NotificationCenter.default.removeObserver(self)
         }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
             super.viewWillMove(toWindow: newWindow)
-            if newWindow == nil, let token {
-                NotificationCenter.default.removeObserver(token)
-                self.token = nil
+            if newWindow == nil {
+                NotificationCenter.default.removeObserver(self)
+                publish(false)
+            }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            guard let window else {
+                publish(false)
+                return
+            }
+            let center = NotificationCenter.default
+            center.addObserver(self, selector: #selector(visibilityDidChange(_:)),
+                               name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            center.addObserver(self, selector: #selector(visibilityDidChange(_:)),
+                               name: NSWindow.didMiniaturizeNotification, object: window)
+            center.addObserver(self, selector: #selector(visibilityDidChange(_:)),
+                               name: NSWindow.didDeminiaturizeNotification, object: window)
+            center.addObserver(self, selector: #selector(visibilityDidChange(_:)),
+                               name: NSApplication.didBecomeActiveNotification, object: NSApp)
+            center.addObserver(self, selector: #selector(visibilityDidChange(_:)),
+                               name: NSApplication.didResignActiveNotification, object: NSApp)
+            report()
+        }
+
+        @objc private func visibilityDidChange(_ note: Notification) {
+            report()
+        }
+
+        func syncIfNeeded(currentValue: Bool) {
+            let visible = computeVisibility()
+            if visible != currentValue {
+                lastReported = nil
+                publish(visible)
+            }
+        }
+
+        private func report() {
+            publish(computeVisibility())
+        }
+
+        private func computeVisibility() -> Bool {
+            guard let window else { return false }
+            return window.occlusionState.contains(.visible) && !window.isMiniaturized && NSApp.isActive
+        }
+
+        private func publish(_ visible: Bool) {
+            guard lastReported != visible else { return }
+            lastReported = visible
+            pendingTask?.cancel()
+            pendingTask = Task { @MainActor [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                self.onChange?(visible)
             }
         }
     }

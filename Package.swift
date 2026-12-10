@@ -10,8 +10,11 @@ let package = Package(
         .library(name: "SoundcoreKit", targets: ["SoundcoreKit"]),
     ],
     targets: [
+        // Minimal shared identity & widget snapshot types so the widget extension does not link
+        // all device parsers, EQ presets, and sound-mode tables.
+        .target(name: "SoundcoreShared"),
         // Pure protocol layer: framing, per-model parsing, packet builders. No Bluetooth, no UI.
-        .target(name: "SoundcoreKit"),
+        .target(name: "SoundcoreKit", dependencies: ["SoundcoreShared"]),
         // Native macOS app: IOBluetooth RFCOMM transport + SwiftUI.
         .executableTarget(
             name: "SoundcoreMac",
@@ -25,7 +28,7 @@ let package = Package(
         // Desktop widget, packaged as an app extension inside the app bundle by scripts/build-app.sh.
         .executableTarget(
             name: "SoundcoreWidget",
-            dependencies: ["SoundcoreKit"],
+            dependencies: ["SoundcoreShared"],
             swiftSettings: [.unsafeFlags(["-application-extension"])],
             linkerSettings: [
                 .linkedFramework("WidgetKit"),
@@ -35,5 +38,10 @@ let package = Package(
             ]
         ),
         .testTarget(name: "SoundcoreKitTests", dependencies: ["SoundcoreKit"]),
+        .executableTarget(
+            name: "SoundcoreBenchmarks",
+            dependencies: ["SoundcoreKit"],
+            path: "Benchmarks/SoundcoreBenchmarks"
+        ),
     ]
 )

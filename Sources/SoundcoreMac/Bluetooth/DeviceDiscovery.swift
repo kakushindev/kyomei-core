@@ -34,11 +34,27 @@ enum DeviceDiscovery {
         return paired.compactMap { device in
             let endpoint = endpoint(fromCachedRecordsOf: device)
             let name = device.name ?? ""
-            guard endpoint != nil || name.localizedCaseInsensitiveContains("soundcore") else { return nil }
+            guard endpoint != nil || isSoundcoreName(name) else { return nil }
             return PairedDevice(address: device.addressString ?? "", name: name.isEmpty ? "Soundcore" : name,
                                 isConnected: device.isConnected(), endpoint: endpoint)
         }
         .sorted { ($0.isConnected ? 0 : 1, $0.name) < ($1.isConnected ? 0 : 1, $1.name) }
+    }
+
+    static func isSoundcoreCandidate(_ device: IOBluetoothDevice) -> Bool {
+        if let name = device.name, isSoundcoreName(name) { return true }
+        for case let record as IOBluetoothSDPServiceRecord in device.services ?? [] {
+            if serviceClassUUIDs(record).contains(where: isVendorUUID) { return true }
+        }
+        return false
+    }
+
+    private static func isSoundcoreName(_ name: String) -> Bool {
+        name.localizedCaseInsensitiveContains("soundcore") || DeviceModel.guess(name: name) != nil
+    }
+
+    private static func isVendorUUID(_ uuid: [UInt8]) -> Bool {
+        uuid.count == 16 && uuid[13] >> 4 == 0x7 && uuid.starts(with: vendorPrefix)
     }
 
     /// Resolves the vendor channel, refreshing SDP records when the cache has none.
@@ -52,16 +68,13 @@ enum DeviceDiscovery {
         for case let record as IOBluetoothSDPServiceRecord in device.services ?? [] {
             var channel: BluetoothRFCOMMChannelID = 0
             guard record.getRFCOMMChannelID(&channel) == kIOReturnSuccess else { continue }
-            for uuid in serviceClassUUIDs(record) where uuid.count == 16 {
-                if Array(uuid.prefix(13)) == vendorPrefix, uuid[13] >> 4 == 0x7 {
-                    let tail = uuid.suffix(3).map { String(format: "%02x", $0) }.joined()
-                    return SoundcoreEndpoint(
-                        address: device.addressString ?? "",
-                        name: device.name ?? "Soundcore",
-                        channelID: channel,
-                        modelCode: String(format: "%x", uuid[13] & 0x0F) + tail)
-                }
-            }
+            guard let uuid = serviceClassUUIDs(record).first(where: isVendorUUID) else { continue }
+            let tail = uuid.suffix(3).map { String(format: "%02x", $0) }.joined()
+            return SoundcoreEndpoint(
+                address: device.addressString ?? "",
+                name: device.name ?? "Soundcore",
+                channelID: channel,
+                modelCode: String(format: "%x", uuid[13] & 0x0F) + tail)
         }
         return nil
     }
@@ -80,6 +93,7 @@ enum DeviceDiscovery {
 @MainActor
 private final class SDPQuery: NSObject {
     private var continuation: CheckedContinuation<Void, Never>?
+    private var timeoutTask: Task<Void, Never>?
 
     static func run(on device: IOBluetoothDevice) async {
         let query = SDPQuery()
@@ -89,16 +103,20 @@ private final class SDPQuery: NSObject {
                 query.finish()
                 return
             }
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(8))
+            guard query.continuation != nil else { return }
+            query.timeoutTask = Task {
+                guard (try? await Task.sleep(for: .seconds(8))) != nil else { return }
                 query.finish()
             }
         }
     }
 
     func finish() {
-        continuation?.resume()
+        let pending = continuation
         continuation = nil
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        pending?.resume()
     }
 
     @objc nonisolated func sdpQueryComplete(_ device: IOBluetoothDevice!, status: IOReturn) {
@@ -111,6 +129,7 @@ private final class SDPQuery: NSObject {
 @MainActor
 final class BasebandConnector: NSObject {
     private var continuation: CheckedContinuation<Bool, Never>?
+    private var timeoutTask: Task<Void, Never>?
 
     static func open(_ device: IOBluetoothDevice) async -> Bool {
         let connector = BasebandConnector()
@@ -120,16 +139,20 @@ final class BasebandConnector: NSObject {
                 connector.finish(false)
                 return
             }
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(10))
+            guard connector.continuation != nil else { return }
+            connector.timeoutTask = Task {
+                guard (try? await Task.sleep(for: .seconds(10))) != nil else { return }
                 connector.finish(device.isConnected())
             }
         }
     }
 
     func finish(_ ok: Bool) {
-        continuation?.resume(returning: ok)
+        let pending = continuation
         continuation = nil
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        pending?.resume(returning: ok)
     }
 
     @objc nonisolated func connectionComplete(_ device: IOBluetoothDevice!, status: IOReturn) {

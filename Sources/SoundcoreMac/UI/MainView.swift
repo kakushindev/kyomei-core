@@ -47,7 +47,11 @@ enum Pane: String, CaseIterable, Identifiable {
 
 struct MainView: View {
     @Environment(DeviceController.self) private var controller
-    @SceneStorage("pane") private var selection: Pane = .overview
+    @Binding var selection: Pane
+
+    init(selection: Binding<Pane> = .constant(.overview)) {
+        self._selection = selection
+    }
 
     var body: some View {
         let panes = Pane.available(for: controller.profile)
@@ -61,7 +65,7 @@ struct MainView: View {
             .animation(.smooth, value: panes)
         } detail: {
             ZStack {
-                if controller.status == .connected, controller.state != nil {
+                if controller.status == .connected, controller.hasState {
                     detail(for: current)
                         .id(current)
                         .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 8)), removal: .opacity))
@@ -85,7 +89,7 @@ struct MainView: View {
                 }
             }
         }
-        .frame(minWidth: 780, minHeight: 560)
+        .frame(minWidth: 760, minHeight: 520)
         .overlay(alignment: .bottom) { ErrorToast() }
     }
 
@@ -126,8 +130,8 @@ struct DeviceSwitcher: View {
         } label: {
             HStack(spacing: 10) {
                 ZStack {
-                    Circle().fill((controller.state?.soundModes?.ambient ?? .normal).gradient).frame(width: 30, height: 30)
-                    Image(systemName: controller.state?.model.isHeadphones == true ? "headphones" : "earbuds")
+                    Circle().fill((controller.menuAmbientMode ?? .normal).gradient).frame(width: 30, height: 30)
+                    Image(systemName: controller.menuIsHeadphones ? "headphones" : "earbuds")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.white)
                 }
@@ -146,7 +150,7 @@ struct DeviceSwitcher: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .glassPanel(cornerRadius: 14)
+        .glassPanel(cornerRadius: 14, interactive: !compact, style: compact ? .card : .floating)
         .onAppear { controller.reloadPairedDevices() }
         .help("Switch headphones")
     }
@@ -272,11 +276,16 @@ private struct ErrorToast: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .glassPanel(cornerRadius: 22)
+                .glassPanel(cornerRadius: 22, style: .floating)
                 .padding(.bottom, 16)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
                 .task(id: message) {
-                    try? await Task.sleep(for: .seconds(5))
+                    do {
+                        try await Task.sleep(for: .seconds(5))
+                    } catch {
+                        return
+                    }
+                    guard !Task.isCancelled, controller.lastError == message else { return }
                     controller.lastError = nil
                 }
             }

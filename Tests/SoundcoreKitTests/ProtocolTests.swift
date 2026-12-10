@@ -435,3 +435,404 @@ func a3955CustomEqualizer(name: String, bands: [Int16]) throws {
     let packets = spec.packets(from: current, to: target)
     #expect(packets.map(\.body) == [[0, 0, 0, 0], [0, 2, 0, 0], [2, 2, 0, 0]])
 }
+
+// MARK: - Protocol regressions
+
+@Test func parserReadsDenseBurstAndRawBuffer() {
+    let expected = (0..<100).map { Packet(Commands.batteryLevelUpdate, [UInt8($0), UInt8(99 - $0)]) }
+    let burst = expected.flatMap { $0.encoded(.inbound) }
+
+    var arrayParser = PacketStreamParser()
+    let arrayPackets = arrayParser.feed(burst)
+    #expect(arrayPackets == expected)
+
+    var rawParser = PacketStreamParser()
+    let rawPackets = burst.withUnsafeBytes { bytes in
+        rawParser.feed(UnsafeRawBufferPointer(rebasing: bytes[..<4]))
+            + rawParser.feed(UnsafeRawBufferPointer(rebasing: bytes[4...]))
+    }
+    #expect(rawPackets == arrayPackets)
+    let empty: [UInt8] = []
+    #expect(empty.withUnsafeBytes { rawParser.feed($0) }.isEmpty)
+}
+
+@Test func parserReassemblesHeadersFromSingleByteChunks() {
+    let expected = [Packet(Commands.state), Packet(Commands.batteryLevelUpdate, [5, 6])]
+    let stream: [UInt8] = [0x09, 0xFF, 0x00, 0x07] + expected.flatMap { $0.encoded(.inbound) }
+    var parser = PacketStreamParser()
+    #expect(stream.flatMap { parser.feed([$0]) } == expected)
+}
+
+@Test func parserRecoversFrameEmbeddedInCorruptCandidate() {
+    let expected = Packet(Commands.batteryLevelUpdate, [3, 4])
+    let embedded = expected.encoded(.inbound)
+    var outer = Packet(Commands.state, [0x88] + embedded + [0x99]).encoded(.inbound)
+    outer[outer.count - 1] &+= 1
+
+    var parser = PacketStreamParser()
+    let split = 9 + 1 + embedded.count
+    #expect(parser.feed(Array(outer[..<split])).isEmpty)
+    #expect(parser.feed(Array(outer[split...])) == [expected])
+}
+
+@Test(arguments: [UInt16(9), 4097])
+func parserSkipsInvalidFrameLengths(length: UInt16) {
+    let invalid = Packet.Direction.inbound.header + [1, 1, UInt8(truncatingIfNeeded: length), UInt8(length >> 8)]
+    let expected = Packet(Commands.batteryLevelUpdate, [3, 4])
+    var parser = PacketStreamParser()
+    #expect(parser.feed(invalid + expected.encoded(.inbound)) == [expected])
+}
+
+@Test func parserReleasesBurstStorageAfterCompletingBufferedFrame() throws {
+    let large = Packet(Commands.state, [UInt8](repeating: 0x77, count: 4096 - Packet.overhead))
+    let expected = [Packet](repeating: large, count: 100)
+    let next = Packet(Commands.batteryLevelUpdate, [7])
+    let nextFrame = next.encoded(.inbound)
+    let split = Packet.Direction.inbound.header.count - 1
+    let burst = expected.flatMap { $0.encoded(.inbound) }
+
+    var parser = PacketStreamParser()
+    #expect(parser.feed(Array(burst.prefix(split))).isEmpty)
+    #expect(parser.feed(Array(burst.dropFirst(split))) == expected)
+    let storage = try #require(Mirror(reflecting: parser).descendant("buffer") as? [UInt8])
+    #expect(storage.capacity <= 4096)
+    #expect(parser.feed(Array(nextFrame.prefix(split))).isEmpty)
+    #expect(parser.feed(Array(nextFrame[split...])) == [next])
+}
+
+@Test func volumeDRCMatchesReferenceAcrossWireRange() {
+    for gain in Int16(-120)...134 {
+        let opposite = 14 - gain
+        let asymmetric = [gain, opposite, -60, 27, 134, gain, opposite, -120]
+        var curves = [
+            [Int16](repeating: gain, count: 8),
+            [gain, opposite, gain, opposite, gain, opposite, gain, opposite],
+            asymmetric,
+            Array(asymmetric.reversed()) + [gain, 134, -11, 5],
+        ]
+        for band in 0..<8 {
+            var isolated = [Int16](repeating: 0, count: 8 + band % 3)
+            isolated[band] = gain
+            curves.append(isolated)
+        }
+        for curve in curves {
+            let expected = referenceDRC(curve)
+            #expect(Volume.applyDRC(curve) == expected, "Input \(curve)")
+            var encoded: [UInt8] = []
+            Volume.writeDRCBytes(curve, bands: curve.count, into: &encoded)
+            #expect(encoded == expected.map { UInt8($0 + 120) }, "Input \(curve)")
+        }
+    }
+}
+
+private func referenceDRC(_ tenths: [Int16]) -> [Int16] {
+    let a = tenths.map { Double($0) / 10 }
+    let s = 0.85, l = 0.95
+    let lows = a[2] * 0.81 * s
+    let highs = a[5] * 0.81 * s
+    let coefficients: [[Double]] = [
+        [1.26, -0.71 * s, 0.177, -0.0494, 0.0345, -0.0197, 0.0075, -0.00217],
+        [-0.71 * s, 1.73 * l, 0, 0.204, -0.068, 0.045, -0.0235, 0.0075],
+        [0.177, -0.81 * s, 1.73 * l, -0.81 * s, 0.208, -0.07, 0.045, -0.0197],
+        [-0.0494, 0.204, 0, 1.73 * l, -0.82 * s, 0.208, -0.068, 0.0345],
+        [0.0345, -0.068, 0.208, -0.82 * s, 1.73 * l, 0, 0.204, -0.0494],
+        [-0.0197, 0.045, -0.07, 0.208, -0.81 * s, 1.73 * l, -0.81 * s, 0.177],
+        [0.0075, -0.0235, 0.045, -0.068, 0.204, 0, 1.83 * l, -0.71 * s],
+        [-0.00217, 0.0075, -0.0197, 0.0345, -0.0494, 0.177, -0.71 * s, 1.5],
+    ]
+    var out = coefficients.enumerated().map { row, weights -> Int16 in
+        var acc = 0.0
+        for (i, adj) in a.prefix(8).enumerated() {
+            if (row == 1 || row == 3) && i == 2 {
+                acc -= lows
+            } else if (row == 4 || row == 6) && i == 5 {
+                acc -= highs
+            } else {
+                acc += adj * weights[i]
+            }
+        }
+        return min(134, max(-120, Int16((acc / 10 * 10).rounded())))
+    }
+    while out.count < tenths.count { out.append(out.count == 8 ? 0 : -120) }
+    return out
+}
+
+private let detectionFixtures: [(DeviceModel, [String: Fixture])] = [
+    (.a3947, Fixtures.a3947), (.a3957, Fixtures.a3957), (.a3955, Fixtures.a3955), (.a3040, Fixtures.a3040),
+    (.a3035, Fixtures.a3035), (.a3949, Fixtures.a3949), (.a3959, Fixtures.a3959), (.d1202, Fixtures.d1202),
+]
+
+@Test func detectionMatchesLegacyProfileOrderForEveryFixture() {
+    #expect(detectionFixtures.reduce(0) { $0 + $1.1.count } == 45)
+    for (model, fixtures) in detectionFixtures {
+        for (name, fixture) in fixtures {
+            checkDetection(fixture.state, preferred: model, label: name)
+            checkDetection(fixture.state, preferred: nil, label: name)
+            let wrongHint: DeviceModel = model == .d1202 ? .a3947 : .d1202
+            checkDetection(fixture.state, preferred: wrongHint, label: name)
+        }
+    }
+}
+
+private func checkDetection(_ body: [UInt8], preferred: DeviceModel?, label: String) {
+    let order = (preferred.map { [$0] } ?? []) + DeviceModel.allCases.filter { $0 != preferred }
+    let expected = order.lazy.compactMap { model in
+        try? DeviceProfile.profile(for: model).parse(body)
+    }.first
+    #expect(DeviceProfile.detect(stateBody: body, preferred: preferred)?.model == expected?.model, "\(label)")
+    let detected = DeviceProfile.detectAndParse(stateBody: body, preferred: preferred)
+    #expect(detected?.0.model == expected?.model, "\(label)")
+    #expect(detected?.1 == expected, "\(label)")
+}
+
+@Test func detectionAcrossCapturedStateAndOptionalLifeQ30Tail() throws {
+    var parser = PacketStreamParser()
+    let r60i = try #require(parser.feed(capturedR60iState).first).body
+    let lifeQ30 = hex("""
+        05 00 01 00 3c b4 8f a0 8e b4 74 88 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+        00 00 00 00 00 00 00 00 00 02 00 01 00 30 32 2e 33 30 33 30 32 39 30 38 36 45
+        43 38 32 46 31 32 41 43
+        """)
+    let tail: [UInt8] = [0, 0, 1, 1, 2, 0, 0]
+    let lifeQ30Profile = DeviceProfile.profile(for: .a3028)
+    #expect(try lifeQ30Profile.parse(lifeQ30).autoPowerOff == nil)
+    #expect(try lifeQ30Profile.parse(lifeQ30 + tail).autoPowerOff == AutoPowerOff(isEnabled: true, durationIndex: 2))
+    for (lengths, offset) in [
+        (0...0, 0), (1...1, 1), (2...3, 2), (4...11, 4), (12...12, 12), (13...13, 13),
+        (14...34, 14), (35...35, 35), (36...36, 36), (37...37, 37), (38...38, 38),
+        (39...43, 39), (44...59, 44),
+    ] {
+        for length in lengths {
+            #expect(throws: ParseError.truncated(at: offset)) {
+                try lifeQ30Profile.parse(Array(lifeQ30.prefix(length)))
+            }
+        }
+    }
+
+    for (model, bytes) in [(DeviceModel.d1202, r60i), (.a3028, lifeQ30 + tail)] {
+        for count in 0...bytes.count {
+            let body = Array(bytes.prefix(count))
+            checkDetection(body, preferred: model, label: "\(model) at \(count) bytes")
+            checkDetection(body, preferred: nil, label: "\(model) at \(count) bytes")
+        }
+    }
+}
+
+@Test(arguments: [
+    (DeviceModel.a3035, [
+        [0, 17, 0, 1, 0, 1], [0, 18, 0, 1, 0, 1], [0, 18, 0, 0, 0, 1], [0, 66, 0, 0, 0, 1],
+        [0, 66, 0, 1, 0, 1], [1, 66, 1, 1, 0, 1], [1, 66, 1, 1, 0, 3], [1, 66, 1, 1, 1, 3],
+        [2, 66, 2, 1, 1, 3],
+    ]),
+    (.a3947, [
+        [0, 17, 0, 1, 0, 0, 0], [0, 17, 0, 2, 0, 0, 0], [0, 17, 0, 2, 0, 0, 3], [0, 17, 0, 0, 0, 0, 3],
+        [0, 65, 0, 0, 0, 0, 3], [0, 65, 0, 1, 0, 0, 3], [0, 66, 0, 1, 0, 0, 3], [0, 66, 0, 1, 1, 0, 3],
+        [2, 66, 0, 1, 1, 0, 3],
+    ]),
+    (.a3957, [
+        [0, 17, 0, 1, 0, 0, 0], [0, 18, 0, 1, 0, 0, 0], [0, 18, 0, 0, 0, 0, 0], [0, 66, 0, 0, 0, 0, 0],
+        [0, 66, 0, 2, 0, 0, 0], [0, 66, 0, 2, 0, 0, 3], [0, 66, 0, 1, 0, 0, 3], [0, 66, 0, 1, 1, 0, 3],
+        [0, 66, 0, 1, 1, 6, 3], [2, 66, 0, 1, 1, 6, 3],
+    ]),
+    (.a3955, [
+        [0, 17, 0, 1, 0, 0, 0], [0, 18, 0, 1, 0, 0, 0], [0, 18, 0, 0, 0, 0, 0], [0, 66, 0, 0, 0, 0, 0],
+        [0, 66, 0, 2, 0, 0, 0], [0, 66, 0, 2, 0, 0, 1], [0, 66, 0, 1, 0, 0, 1], [0, 66, 0, 1, 1, 0, 1],
+        [0, 66, 0, 1, 1, 6, 1], [2, 66, 0, 1, 1, 6, 1],
+    ]),
+    (.a3040, [
+        [0, 17, 0, 1, 0, 1], [0, 17, 0, 0, 0, 1], [0, 65, 0, 0, 0, 1], [0, 65, 0, 1, 0, 1],
+        [0, 66, 0, 1, 0, 1], [1, 66, 0, 1, 0, 1], [1, 66, 1, 1, 0, 1], [1, 66, 1, 1, 0, 3],
+        [1, 66, 1, 1, 1, 3], [2, 66, 1, 1, 1, 3],
+    ]),
+    (.a3959, [
+        [0, 17, 0, 1, 0, 0, 0], [0, 18, 0, 1, 0, 0, 0], [0, 18, 0, 0, 0, 0, 0], [0, 66, 0, 0, 0, 0, 0],
+        [0, 66, 0, 2, 0, 0, 0], [0, 66, 0, 2, 0, 0, 1], [0, 66, 0, 1, 0, 0, 1], [0, 66, 0, 1, 1, 0, 1],
+        [2, 66, 2, 1, 1, 0, 1], [2, 66, 2, 1, 1, 6, 1],
+    ]),
+] as [(DeviceModel, [[UInt8]])])
+func migrationKeepsShortestPathTieBreaking(model: DeviceModel, expected: [[UInt8]]) throws {
+    var current = SoundModes()
+    current.adaptiveLevel = 1
+    var target = current
+    target.manualLevel = 4
+    target.adaptiveLevel = 2
+    target.windNoiseSuppression = true
+    switch model {
+    case .a3035:
+        target.manualTransparencyLevel = 3
+    case .a3947, .a3957:
+        target.transportation = .car
+    case .a3955, .a3959:
+        target.multiScene = .outdoor
+    case .a3040:
+        target.transparency = .manual
+        target.manualTransparencyLevel = 3
+    default:
+        break
+    }
+    if model == .a3957 || model == .a3955 || model == .a3959 { target.adaptiveSensitivity = 6 }
+    let spec = try #require(DeviceProfile.profile(for: model).soundModes)
+    #expect(spec.packets(from: current, to: target) == expected.map { Packet(Command(0x06, 0x81), $0) })
+}
+
+@Test func migrationRetainsTargetFieldsOutsideTheSearch() {
+    let spec = SoundModeSpecs.a3035
+    guard case .migration(let fields) = spec.transition else {
+        Issue.record("Space One should use the migration planner")
+        return
+    }
+    let planner = MigrationPlanner(fields: fields, codec: spec.codec)
+    let current = SoundModes()
+    var target = current
+    target.realTimeAdaptive = true
+
+    #expect(planner.path(from: current, to: current).isEmpty)
+    #expect(planner.path(from: current, to: target) == [target])
+    #expect(spec.packets(from: current, to: target) == [Packet(Command(0x06, 0x81), [2, 16, 2, 1, 0, 1])])
+
+    target.manualLevel = 5
+    let steps = planner.path(from: current, to: target)
+    #expect(steps.count == 5)
+    #expect(steps.allSatisfy { $0.realTimeAdaptive })
+    #expect(steps.last == target)
+}
+
+@Test func migrationFallsBackToTargetWhenNoPathExists() {
+    let planner = MigrationPlanner(fields: [.init(.manualLevel, requires: 0, in: 0b001)], codec: .a3035)
+    let current = SoundModes()
+    var target = current
+    target.manualLevel = 5
+    #expect(planner.path(from: current, to: target) == [target])
+}
+
+@Test(arguments: [
+    DeviceModel.a3028, .a3949, .a3947, .d1202, .a3955, .a3040, .a3035, .a3936,
+])
+func equalizerWritersProduceExactBytes(model: DeviceModel) throws {
+    let spec = try #require(DeviceProfile.profile(for: model).equalizer)
+    let bands: [Int16] = [-120, -30, 0, 20, 30, 60, 100, 134, 17, -23]
+    let id: [UInt8] = [0x34, 0x12]
+    let eq = hex("00 5a 78 8c 96 b4 dc fe 89 61")
+    let drc = hex("6b 7b 77 7a 79 7c 7e 87 78 00")
+    let genre: [UInt8] = [0xEF, 0xBE]
+    let timeAndType: [UInt8] = [1, 2, 3, 4, 9]
+    let volume = hex("41 41 41 41 41 41 41 41 41 41")
+    let custom = hex("bb bb bb bb bb bb bb bb bb bb")
+    let blank = [UInt8](repeating: 0xFF, count: 10)
+    let blankTail = Array(blank.dropLast()) + [0]
+
+    var hearID = HearID(channels: spec.channels)
+    hearID.isEnabled = true
+    hearID.musicGenre = 0xBEEF
+    hearID.time = 0x01020304
+    hearID.type = 9
+    if model != .a3035 { hearID.volumeAdjustments[0] = [Int16](repeating: -55, count: 10) }
+    hearID.customVolumeAdjustments[0] = [Int16](repeating: 67, count: 10)
+    if model == .a3040 { hearID.customVolumeAdjustments.append([Int16](repeating: -99, count: 10)) }
+
+    var state = EqualizerState(presetID: 0, channels: [])
+    state.hearID = hearID
+    state.gender = 2
+    state.isHearIDInitialized = false
+    let expected: Packet
+    switch model {
+    case .a3028:
+        expected = Packet(Command(0x02, 0x81), id + eq.prefix(8))
+    case .a3949:
+        expected = Packet(Command(0x02, 0x83), id + eq + drc)
+    case .a3947:
+        let libertyDRC = Array(drc.prefix(9)) + [0]
+        expected = Packet(Command(0x03, 0x87), [
+            id, genre, eq, eq, [0, 0, 0], volume, blank, timeAndType,
+            custom, blank, libertyDRC, libertyDRC, [0],
+        ].flatMap { $0 })
+    case .d1202:
+        let interleaved = hex("00 00 5a 00 78 00 8c 00 96 00 b4 00 dc 00 fe 00 89 00 61 00")
+        expected = Packet(Command(0x03, 0x87), [
+            id, genre, eq, eq, [0, 0, 0], volume, blank, timeAndType,
+            custom, blank, interleaved, interleaved, [0, 0],
+        ].flatMap { $0 })
+    case .a3955:
+        expected = Packet(Command(0x03, 0x87), [
+            id, genre, eq, eq, [0xFF, 0xFF, 0], volume, blankTail, timeAndType,
+            custom, blankTail, drc, drc, [0],
+        ].flatMap { $0 })
+    case .a3040:
+        expected = Packet(Command(0x03, 0x87), [
+            id, genre, eq, eq, [0, 1, 0], volume, timeAndType, custom, custom, drc, drc, [0],
+        ].flatMap { $0 })
+    case .a3035:
+        expected = Packet(Command(0x03, 0x87), [
+            id, genre, eq, [0xFF, 0xFF, 0], blankTail, timeAndType, custom, drc, [0],
+        ].flatMap { $0 })
+    case .a3936:
+        expected = Packet(Command(0x03, 0x87), [
+            id, genre, eq, eq, [2, 0xFF, 0], volume, blank, timeAndType, custom, blank, drc, drc,
+        ].flatMap { $0 })
+    default:
+        Issue.record("Unexpected equalizer writer for \(model)")
+        return
+    }
+    #expect(spec.packet(presetID: 0x1234, bands: Array(bands.prefix(spec.bands)), state: state) == expected)
+}
+
+@Test func equalizerOmitsUnsupportedHearIDMetadata() {
+    let spec = EqualizerSpec(channels: 1, bands: 10, presets: [], customPresetID: nil,
+                             requiresBothEarbuds: false, writer: .customHearID(forceSupportsHearID: false))
+    var hearID = HearID(channels: 1)
+    hearID.isEnabled = true
+    hearID.musicGenre = 0xBEEF
+    hearID.time = 0x01020304
+    hearID.type = 9
+    var state = EqualizerState(presetID: 0, channels: [])
+    state.hearID = hearID
+    let expected = hex("""
+        34 12 78 78 78 78 78 78 78 78 78 78 ff ff 00
+        ff ff ff ff ff ff ff ff ff ff 00 00 00 00 09 ff ff ff ff ff ff ff ff ff ff
+        78 78 78 78 78 78 78 78 78 00
+        """)
+    #expect(spec.packet(presetID: 0x1234, bands: [Int16](repeating: 0, count: 10), state: state)
+            == Packet(Command(0x03, 0x86), expected))
+}
+
+@Test func equalizerWritersPreserveSuppliedBandCounts() throws {
+    let state = EqualizerState(presetID: 0, channels: [])
+    let basic = try #require(DeviceProfile.profile(for: .a3028).equalizer)
+    #expect(basic.packet(presetID: 0, bands: [0], state: state) == Packet(Command(0x02, 0x81), [0, 0, 120]))
+
+    let drc = try #require(DeviceProfile.profile(for: .a3949).equalizer)
+    let eightBands = [Int16](repeating: 0, count: 8)
+    #expect(drc.packet(presetID: 0, bands: eightBands, state: state)
+            == Packet(Command(0x02, 0x83), [0, 0] + [UInt8](repeating: 120, count: 16)))
+
+    let interleaved = try #require(DeviceProfile.profile(for: .d1202).equalizer)
+    let expected: [UInt8] = [0, 0, 0, 0, 120, 120, 0, 0, 0]
+        + [UInt8](repeating: 0xFF, count: 20) + [0, 0, 0, 0, 0]
+        + [UInt8](repeating: 0xFF, count: 20) + [120, 0, 120, 0, 0, 0]
+    #expect(interleaved.packet(presetID: 0, bands: [0], state: state) == Packet(Command(0x03, 0x87), expected))
+}
+
+@Test func buttonReadPlanAndSetAllKeepSpecOrder() throws {
+    let spec = ButtonSpec(
+        order: [.init(.right, .long), .init(.left, .single)],
+        presses: [
+            ButtonSpec.press(.single, .twsLowBits, id: 2, ButtonAction.common),
+            ButtonSpec.press(.long, .none, id: 1, ButtonAction.common),
+        ],
+        ignoreEnabledFlag: false, supportsSetAll: true)
+    #expect(spec.pressKinds == [.single, .long])
+    #expect(spec.keyIndex(ButtonKey(.right, .long)) == 0)
+    #expect(spec.keyIndex(ButtonKey(.right, .single)) == nil)
+
+    let current = try ByteReader.withBytes([0x26, 0x11, 0x36]) { try ButtonState.read(&$0, spec: spec) }
+    var target = current
+    target.statuses[1] = ButtonStatus(enabled: .tws(connected: false, disconnected: true),
+                                      action: .tws(connected: 1, disconnected: 3))
+    #expect(current.packets(to: target, spec: spec) == [
+        Packet(Command(0x04, 0x81), [0, 2, 0x31]),
+        Packet(Command(0x04, 0x83), [0, 2, 0x10]),
+    ])
+
+    target.statuses[0].action = .tws(connected: 1, disconnected: 2)
+    #expect(current.packets(to: target, spec: spec) == [Packet(Command(0x04, 0x84), [0x21, 0x10, 0x31])])
+}

@@ -1,4 +1,10 @@
 import Foundation
+@_exported import SoundcoreShared
+
+@inline(__always)
+private func hexCharLower(_ nibble: UInt8) -> UInt8 {
+    nibble < 10 ? (0x30 &+ nibble) : (0x57 &+ nibble)
+}
 
 /// Two-byte command identifier. Requests and their acknowledgements share the same command.
 public struct Command: Hashable, Sendable, CustomStringConvertible {
@@ -10,7 +16,17 @@ public struct Command: Hashable, Sendable, CustomStringConvertible {
         self.id = id
     }
 
-    public var description: String { String(format: "%02x %02x", group, id) }
+    public var description: String {
+        String(unsafeUninitializedCapacity: 5) { dst in
+            guard let out = dst.baseAddress else { return 0 }
+            out[0] = hexCharLower(group >> 4)
+            out[1] = hexCharLower(group & 0x0F)
+            out[2] = 0x20
+            out[3] = hexCharLower(id >> 4)
+            out[4] = hexCharLower(id & 0x0F)
+            return 5
+        }
+    }
 }
 
 /// A Soundcore RFCOMM frame:
@@ -23,10 +39,13 @@ public struct Packet: Sendable, Equatable, CustomStringConvertible {
         case outbound
         case inbound
 
+        private static let outboundHeader: [UInt8] = [0x08, 0xEE, 0x00, 0x00, 0x00]
+        private static let inboundHeader: [UInt8] = [0x09, 0xFF, 0x00, 0x00, 0x01]
+
         public var header: [UInt8] {
             switch self {
-            case .outbound: [0x08, 0xEE, 0x00, 0x00, 0x00]
-            case .inbound: [0x09, 0xFF, 0x00, 0x00, 0x01]
+            case .outbound: Self.outboundHeader
+            case .inbound: Self.inboundHeader
             }
         }
     }
@@ -42,21 +61,115 @@ public struct Packet: Sendable, Equatable, CustomStringConvertible {
     }
 
     public func encoded(_ direction: Direction = .outbound) -> [UInt8] {
-        let length = UInt16(Self.overhead + body.count)
-        var bytes = direction.header
-        bytes.reserveCapacity(Int(length))
-        bytes += [command.group, command.id, UInt8(length & 0xFF), UInt8(length >> 8)]
-        bytes += body
-        bytes.append(Self.checksum(bytes))
-        return bytes
+        let bodyCount = body.count
+        let totalLength = Self.overhead + bodyCount
+        let len16 = UInt16(totalLength)
+        let lenLo = UInt8(len16 & 0xFF)
+        let lenHi = UInt8(len16 >> 8)
+        let cmdGroup = command.group
+        let cmdId = command.id
+
+        return Array<UInt8>(unsafeUninitializedCapacity: totalLength) { dst, initializedCount in
+            guard let base = dst.baseAddress else {
+                initializedCount = 0
+                return
+            }
+            var sum: UInt8
+            switch direction {
+            case .outbound:
+                base[0] = 0x08
+                base[1] = 0xEE
+                base[2] = 0x00
+                base[3] = 0x00
+                base[4] = 0x00
+                sum = 0xF6
+            case .inbound:
+                base[0] = 0x09
+                base[1] = 0xFF
+                base[2] = 0x00
+                base[3] = 0x00
+                base[4] = 0x01
+                sum = 0x09
+            }
+            base[5] = cmdGroup
+            base[6] = cmdId
+            base[7] = lenLo
+            base[8] = lenHi
+            sum = sum &+ cmdGroup &+ cmdId &+ lenLo &+ lenHi
+
+            if bodyCount > 0 {
+                body.withUnsafeBufferPointer { src in
+                    if let srcBase = src.baseAddress {
+                        let dstBody = base + 9
+                        var i = 0
+                        while i < bodyCount {
+                            let b = srcBase[i]
+                            dstBody[i] = b
+                            sum &+= b
+                            i &+= 1
+                        }
+                    }
+                }
+            }
+            base[totalLength &- 1] = sum
+            initializedCount = totalLength
+        }
     }
 
     public static func checksum<S: Sequence>(_ bytes: S) -> UInt8 where S.Element == UInt8 {
-        bytes.reduce(0, &+)
+        if let fast = bytes.withContiguousStorageIfAvailable({ buf -> UInt8 in
+            var sum: UInt8 = 0
+            let count = buf.count
+            if let base = buf.baseAddress {
+                var i = 0
+                while i < count {
+                    sum &+= base[i]
+                    i &+= 1
+                }
+            }
+            return sum
+        }) {
+            return fast
+        }
+        var sum: UInt8 = 0
+        for b in bytes { sum &+= b }
+        return sum
     }
 
     public var description: String {
-        "[\(command)] " + body.map { String(format: "%02x", $0) }.joined(separator: " ")
+        let bodyCount = body.count
+        let totalLen = bodyCount == 0 ? 8 : 7 + bodyCount * 3
+        return String(unsafeUninitializedCapacity: totalLen) { dst in
+            guard let out = dst.baseAddress else { return 0 }
+            out[0] = 0x5B  // '['
+            out[1] = hexCharLower(command.group >> 4)
+            out[2] = hexCharLower(command.group & 0x0F)
+            out[3] = 0x20  // ' '
+            out[4] = hexCharLower(command.id >> 4)
+            out[5] = hexCharLower(command.id & 0x0F)
+            out[6] = 0x5D  // ']'
+            out[7] = 0x20  // ' '
+            if bodyCount > 0 {
+                body.withUnsafeBufferPointer { src in
+                    if let srcBase = src.baseAddress {
+                        let b0 = srcBase[0]
+                        out[8] = hexCharLower(b0 >> 4)
+                        out[9] = hexCharLower(b0 & 0x0F)
+                        var pos = 10
+                        var i = 1
+                        while i < bodyCount {
+                            let b = srcBase[i]
+                            out[pos] = 0x20
+                            out[pos &+ 1] = hexCharLower(b >> 4)
+                            out[pos &+ 2] = hexCharLower(b & 0x0F)
+                            pos &+= 3
+                            i &+= 1
+                        }
+                    }
+                }
+            }
+            return totalLen
+        }
     }
 }
 
@@ -64,82 +177,226 @@ public struct Packet: Sendable, Equatable, CustomStringConvertible {
 /// when garbage or a corrupt frame is encountered instead of discarding the whole buffer.
 public struct PacketStreamParser: Sendable {
     private var buffer: [UInt8] = []
-    private let header = Packet.Direction.inbound.header
+    private var head = 0
 
     public init() {}
 
     public mutating func feed(_ bytes: [UInt8]) -> [Packet] {
-        buffer += bytes
+        bytes.withUnsafeBytes { feed($0) }
+    }
+
+    public mutating func feed(_ bytes: UnsafeRawBufferPointer) -> [Packet] {
+        guard !bytes.isEmpty, let rawBase = bytes.baseAddress else { return [] }
+        let inPtr = rawBase.assumingMemoryBound(to: UInt8.self)
+        let inCount = bytes.count
+
+        // Zero-copy fast path when there are no carryover bytes buffered.
+        if head == buffer.count {
+            if !buffer.isEmpty {
+                buffer.removeAll(keepingCapacity: buffer.capacity <= 65_536)
+                head = 0
+            }
+            var packets: [Packet] = []
+            let consumed = Self.parseBytes(inPtr, count: inCount, into: &packets)
+            if consumed < inCount {
+                buffer.append(contentsOf: UnsafeBufferPointer(start: inPtr + consumed, count: inCount &- consumed))
+            }
+            return packets
+        }
+
+        // Compact amortized before appending when at least half the buffer is already consumed.
+        if head > 0 && head >= (buffer.count >> 1) {
+            buffer.removeFirst(head)
+            head = 0
+        }
+        buffer.append(contentsOf: UnsafeBufferPointer(start: inPtr, count: inCount))
+
         var packets: [Packet] = []
-        while true {
-            guard let start = headerIndex() else {
-                // Keep a possible partial header at the tail.
-                buffer = Array(buffer.suffix(header.count - 1))
-                break
-            }
-            if start > 0 { buffer.removeFirst(start) }
-            guard buffer.count >= 9 else { break }
-            let length = Int(buffer[7]) | (Int(buffer[8]) << 8)
-            guard length >= Packet.overhead, length <= 4096 else {
-                buffer.removeFirst()
-                continue
-            }
-            guard buffer.count >= length else { break }
-            let frame = buffer[0..<length]
-            if Packet.checksum(frame.dropLast()) == frame.last {
-                let command = Command(frame[5], frame[6])
-                packets.append(Packet(command, Array(frame[9..<(length - 1)])))
-                buffer.removeFirst(length)
-            } else {
-                buffer.removeFirst()
-            }
+        let totalCount = buffer.count
+        let startHead = head
+        let newHead = buffer.withUnsafeBufferPointer { buf -> Int in
+            guard let base = buf.baseAddress else { return startHead }
+            let consumed = Self.parseBytes(base + startHead, count: totalCount &- startHead, into: &packets)
+            return startHead &+ consumed
+        }
+        head = newHead
+        if head == buffer.count {
+            buffer.removeAll(keepingCapacity: buffer.capacity <= 65_536)
+            head = 0
         }
         return packets
     }
 
-    private func headerIndex() -> Int? {
-        guard buffer.count >= header.count else { return nil }
-        for i in 0...(buffer.count - header.count) where buffer[i] == header[0] {
-            if buffer[i..<(i + header.count)].elementsEqual(header) { return i }
+    @inline(__always)
+    private static func findHeader(in base: UnsafePointer<UInt8>, from start: Int, count: Int) -> Int? {
+        let limit = count - 5
+        guard start <= limit else { return nil }
+        if base[start] == 0x09 &&
+           base[start &+ 1] == 0xFF &&
+           base[start &+ 2] == 0x00 &&
+           base[start &+ 3] == 0x00 &&
+           base[start &+ 4] == 0x01 {
+            return start
+        }
+        var pos = start &+ 1
+        while pos <= limit {
+            let scanLen = (limit &- pos) &+ 1
+            guard let found = memchr(base + pos, 0x09, scanLen) else { return nil }
+            let idx = UnsafeRawPointer(base).distance(to: UnsafeRawPointer(found))
+            if base[idx &+ 1] == 0xFF &&
+               base[idx &+ 2] == 0x00 &&
+               base[idx &+ 3] == 0x00 &&
+               base[idx &+ 4] == 0x01 {
+                return idx
+            }
+            pos = idx &+ 1
         }
         return nil
     }
+
+    private static func parseBytes(_ base: UnsafePointer<UInt8>, count: Int, into packets: inout [Packet]) -> Int {
+        var cursor = 0
+        while cursor < count {
+            guard let start = findHeader(in: base, from: cursor, count: count) else {
+                // Keep a possible partial header (up to 4 bytes) at the tail.
+                return max(cursor, count - 4)
+            }
+            cursor = start
+            let remaining = count &- cursor
+            guard remaining >= 9 else { return cursor }
+            let length = Int(base[cursor &+ 7]) | (Int(base[cursor &+ 8]) << 8)
+            guard length >= Packet.overhead, length <= 4096 else {
+                cursor &+= 1
+                continue
+            }
+            guard remaining >= length else { return cursor }
+
+            // First 5 bytes are [0x09, 0xFF, 0x00, 0x00, 0x01], whose wrapping sum is 0x09.
+            var sum: UInt8 = 0x09
+            var i = cursor &+ 5
+            let checksumIndex = cursor &+ length &- 1
+            while i < checksumIndex {
+                sum &+= base[i]
+                i &+= 1
+            }
+            if sum == base[checksumIndex] {
+                let command = Command(base[cursor &+ 5], base[cursor &+ 6])
+                let bodyLen = length &- Packet.overhead
+                let body: [UInt8]
+                if bodyLen == 0 {
+                    body = []
+                } else {
+                    let bodyStart = base + (cursor &+ 9)
+                    body = Array<UInt8>(unsafeUninitializedCapacity: bodyLen) { dst, initializedCount in
+                        if let dstBase = dst.baseAddress {
+                            memcpy(dstBase, bodyStart, bodyLen)
+                        }
+                        initializedCount = bodyLen
+                    }
+                }
+                packets.append(Packet(command, body))
+                cursor &+= length
+            } else {
+                cursor &+= 1
+            }
+        }
+        return cursor
+    }
 }
 
-/// Cursor over a packet body.
+/// Cursor over a packet body. Always scoped via `withBytes` so the pointer never outlives storage.
 struct ByteReader {
-    private let bytes: [UInt8]
+    private let base: UnsafePointer<UInt8>?
+    private let count: Int
     private(set) var offset = 0
 
-    init(_ bytes: [UInt8]) { self.bytes = bytes }
-
-    var remaining: Int { bytes.count - offset }
-
-    mutating func u8() throws -> UInt8 {
-        guard remaining >= 1 else { throw ParseError.truncated(at: offset) }
-        defer { offset += 1 }
-        return bytes[offset]
+    @inline(__always)
+    private init(base: UnsafePointer<UInt8>?, count: Int) {
+        self.base = base
+        self.count = count
     }
 
+    @inline(__always)
+    static func withBytes<R>(_ bytes: [UInt8], _ body: (inout ByteReader) throws -> R) rethrows -> R {
+        try bytes.withUnsafeBufferPointer { buf in
+            var reader = ByteReader(base: buf.baseAddress, count: buf.count)
+            return try body(&reader)
+        }
+    }
+
+    var remaining: Int {
+        @inline(__always) get { count &- offset }
+    }
+
+    @inline(__always)
+    mutating func u8() throws -> UInt8 {
+        guard offset < count, let base else { throw ParseError.truncated(at: offset) }
+        let v = base[offset]
+        offset &+= 1
+        return v
+    }
+
+    @inline(__always)
     mutating func bool() throws -> Bool { try u8() != 0 }
 
+    @inline(__always)
     mutating func u16le() throws -> UInt16 {
-        let b = try take(2)
-        return UInt16(b[0]) | (UInt16(b[1]) << 8)
+        guard count &- offset >= 2, let base else { throw ParseError.truncated(at: offset) }
+        let lo = UInt16(base[offset])
+        let hi = UInt16(base[offset &+ 1])
+        offset &+= 2
+        return lo | (hi << 8)
     }
 
+    @inline(__always)
+    mutating func u32be() throws -> UInt32 {
+        guard count &- offset >= 4, let base else { throw ParseError.truncated(at: offset) }
+        let b0 = UInt32(base[offset])
+        let b1 = UInt32(base[offset &+ 1])
+        let b2 = UInt32(base[offset &+ 2])
+        let b3 = UInt32(base[offset &+ 3])
+        offset &+= 4
+        return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+    }
+
+    @inline(__always)
+    mutating func slice(_ n: Int) throws -> UnsafeBufferPointer<UInt8> {
+        guard n >= 0, count &- offset >= n else { throw ParseError.truncated(at: offset) }
+        let start = base.map { $0 + offset }
+        offset &+= n
+        return UnsafeBufferPointer(start: start, count: n)
+    }
+
+    @inline(__always)
     mutating func take(_ n: Int) throws -> [UInt8] {
-        guard remaining >= n else { throw ParseError.truncated(at: offset) }
-        defer { offset += n }
-        return Array(bytes[offset..<(offset + n)])
+        let s = try slice(n)
+        if n == 0 { return [] }
+        return Array<UInt8>(unsafeUninitializedCapacity: n) { dst, initializedCount in
+            if let dstBase = dst.baseAddress, let srcBase = s.baseAddress {
+                memcpy(dstBase, srcBase, n)
+            }
+            initializedCount = n
+        }
     }
 
-    mutating func skip(_ n: Int) throws { _ = try take(n) }
+    @inline(__always)
+    mutating func skip(_ n: Int) throws {
+        guard n >= 0, count &- offset >= n else { throw ParseError.truncated(at: offset) }
+        offset &+= n
+    }
 
+    @inline(__always)
     mutating func string(_ n: Int) throws -> String {
-        let raw = try take(n)
-        let trimmed = raw.prefix { $0 != 0 }
-        return String(decoding: trimmed, as: UTF8.self)
+        let s = try slice(n)
+        guard n > 0, let ptr = s.baseAddress else { return "" }
+        let len: Int
+        if let nul = memchr(ptr, 0, n) {
+            len = UnsafeRawPointer(ptr).distance(to: UnsafeRawPointer(nul))
+        } else {
+            len = n
+        }
+        if len == 0 { return "" }
+        return String(decoding: UnsafeBufferPointer(start: ptr, count: len), as: UTF8.self)
     }
 }
 

@@ -3,6 +3,8 @@ import SwiftUI
 
 struct SpatialAudioView: View {
     @Environment(DeviceController.self) private var controller
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ViewState private var visible = false
 
     var body: some View {
         if let spatial = controller.state?.spatialAudio {
@@ -12,7 +14,7 @@ struct SpatialAudioView: View {
                         Image(systemName: "dot.radiowaves.left.and.right")
                             .font(.system(size: 44, weight: .light))
                             .foregroundStyle(spatial.isEnabled ? AnyShapeStyle(Color.accentColor.gradient) : AnyShapeStyle(.secondary))
-                            .symbolEffect(.variableColor.iterative, options: .repeating, isActive: spatial.isEnabled)
+                            .symbolEffect(.variableColor.iterative, options: .repeating, isActive: spatial.isEnabled && visible && !reduceMotion)
                             .frame(height: 60)
                         Toggle(isOn: Binding(get: { spatial.isEnabled }, set: { controller.setSpatialAudio(enabled: $0) })) {
                             VStack(alignment: .leading, spacing: 2) {
@@ -42,6 +44,7 @@ struct SpatialAudioView: View {
                 .frame(maxWidth: .infinity)
                 .animation(.smooth, value: spatial)
             }
+            .trackWindowVisibility($visible)
         }
     }
 }

@@ -26,6 +26,12 @@ final class DeviceController: NSObject {
     private(set) var pairedDevices: [PairedDevice] = []
     private(set) var dualConnectionDevices: [DualConnectionDevice] = []
     private(set) var isLoadingDualConnections = false
+    private(set) var menuBatteryPercent: Int? = nil
+    private(set) var menuIsHeadphones = false
+    private(set) var menuAmbientMode: AmbientSoundMode? = nil
+    private(set) var hasSpatialAudio = false
+    private(set) var hasState = false
+    private(set) var hasSoundModes = false
     var lastError: String?
 
     var preferredAddress: String? {
@@ -42,9 +48,18 @@ final class DeviceController: NSObject {
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var connectTask: Task<Void, Never>?
     @ObservationIgnored private var refreshTimer: Timer?
+    @ObservationIgnored private var attemptID: UInt64 = 0
+    @ObservationIgnored private var activeConnectionID: UInt64 = 0
+    @ObservationIgnored private var editGeneration: UInt64 = 0
+    @ObservationIgnored private var retryDelay: Double = 5
+    @ObservationIgnored private var isSleeping = false
+    @ObservationIgnored private var pendingDeviceRescan = false
+    @ObservationIgnored private var pendingAmbientMode: AmbientSoundMode?
     @ObservationIgnored private var pendingEqualizer: (UInt16, [Int16])?
     @ObservationIgnored private var equalizerInFlight = false
+    #if DEBUG
     @ObservationIgnored private var isPreview = false
+    #endif
 
     override init() {
         preferredAddress = UserDefaults.standard.string(forKey: "preferredAddress")
@@ -61,8 +76,8 @@ final class DeviceController: NSObject {
     func loadPreview(state: DeviceState, endpoint: SoundcoreEndpoint) {
         isPreview = true
         self.profile = DeviceProfile.profile(for: state.model)
-        self.state = state
         self.endpoint = endpoint
+        commitState(state)
         pairedDevices = [PairedDevice(address: endpoint.address, name: endpoint.name, isConnected: true, endpoint: endpoint),
                          PairedDevice(address: "00-00-00-00-00-01", name: "soundcore R60i NC", isConnected: false, endpoint: nil),
                          PairedDevice(address: "ac-12-2f-00-11-22", name: "soundcore Liberty 4 NC", isConnected: false, endpoint: nil)]
@@ -76,41 +91,68 @@ final class DeviceController: NSObject {
         guard connectNotification == nil else { return }
         connectNotification = IOBluetoothDevice.register(
             forConnectNotifications: self, selector: #selector(deviceDidConnect(_:device:)))
-        let wake = NSWorkspace.shared.notificationCenter.addObserver(
+        let notifications = NSWorkspace.shared.notificationCenter
+        let sleep = notifications.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.prepareForSleep() }
+        }
+        let wake = notifications.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.scheduleReconnect(after: 3) }
+            MainActor.assumeIsolated {
+                self?.isSleeping = false
+                self?.scheduleReconnect(after: 3)
+            }
         }
-        observers.append(wake)
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
-        }
-        connect()
+        observers = [sleep, wake]
+        scheduleReconnect(after: 0)
     }
 
     func connect(to address: String? = nil) {
-        if let address, address != endpoint?.address {
+        retryDelay = 5
+        if let address, address != preferredAddress {
             preferredAddress = address
+        }
+        if case .connecting = status {
+            teardown()
+        } else if let address, address != endpoint?.address {
             teardown()
         }
-        connectTask?.cancel()
-        connectTask = Task { await self.connectNow(explicit: address != nil) }
+        scheduleReconnect(after: 0, explicit: address != nil)
     }
 
     func disconnect() {
-        connectTask?.cancel()
+        pendingDeviceRescan = false
+        cancelConnectAttempt()
         teardown()
         status = .idle
         publishWidget()
     }
 
-    func reloadPairedDevices() {
-        guard !isPreview else { return }
-        pairedDevices = DeviceDiscovery.pairedDevices()
+    func flushWidgetOnTerminate() {
+        widget.flushSync()
     }
 
-    private func connectNow(explicit: Bool) async {
+    func reloadPairedDevices() {
+        #if DEBUG
+        guard !isPreview else { return }
+        #endif
+        let fresh = DeviceDiscovery.pairedDevices()
+        if fresh != pairedDevices { pairedDevices = fresh }
+    }
+
+    private func connectNow(explicit: Bool, attempt myAttempt: UInt64) async {
+        defer {
+            if status == .connected {
+                pendingDeviceRescan = false
+            } else if attemptID == myAttempt, !isSleeping, pendingDeviceRescan {
+                pendingDeviceRescan = false
+                scheduleReconnect(after: 1)
+            }
+        }
         guard IOBluetoothHostController.default()?.powerState == kBluetoothHCIPowerStateON else {
+            teardown()
             status = .bluetoothOff
             publishWidget()
             return
@@ -121,68 +163,94 @@ final class DeviceController: NSObject {
         let candidate = pairedDevices.first { $0.address == preferredAddress && ($0.isConnected || explicit) }
             ?? pairedDevices.first { $0.isConnected }
         guard let candidate, let device = IOBluetoothDevice(addressString: candidate.address) else {
-            if connection == nil { status = .noDevice }
+            teardown()
+            status = .noDevice
             publishWidget()
             return
         }
-        if connection?.isOpen == true, endpoint?.address == candidate.address { return }
+        if status == .connected, connection?.isOpen == true, endpoint?.address == candidate.address {
+            startRefreshTimer()
+            return
+        }
         teardown()
         status = .connecting(candidate.name)
 
         if !device.isConnected() {
             // Page the device; SDP and RFCOMM need a baseband link.
-            _ = await BasebandConnector.open(device)
-            guard !Task.isCancelled else { return }
+            let opened = await BasebandConnector.open(device)
+            guard attemptID == myAttempt, !Task.isCancelled else { return }
+            guard opened || device.isConnected() else {
+                connectionFailed("\(candidate.name) is not in range.", retry: false)
+                return
+            }
         }
-        guard let target = await DeviceDiscovery.endpoint(for: device) else {
-            status = device.isConnected() ? .unsupported(name: candidate.name) : .failed("\(candidate.name) is not in range.")
+        let resolvedEndpoint = await DeviceDiscovery.endpoint(for: device)
+        guard attemptID == myAttempt, !Task.isCancelled else { return }
+        guard let target = resolvedEndpoint else {
+            if device.isConnected() {
+                status = .unsupported(name: candidate.name)
+                publishWidget()
+            } else {
+                connectionFailed("\(candidate.name) is not in range.", retry: false)
+            }
             return
         }
         endpoint = target
-        reloadPairedDevices()
+        if let index = pairedDevices.firstIndex(where: { $0.address == target.address }) {
+            let resolved = PairedDevice(address: target.address, name: candidate.name, isConnected: device.isConnected(), endpoint: target)
+            if pairedDevices[index] != resolved { pairedDevices[index] = resolved }
+        }
 
+        let connectionID = activeConnectionID
         let conn = RFCOMMConnection(device: device, channelID: target.channelID)
-        conn.onPacket = { [weak self] in self?.handle($0) }
-        conn.onClose = { [weak self] in self?.connectionClosed() }
+        conn.onPacket = { [weak self] packet in
+            guard let self, activeConnectionID == connectionID else { return }
+            handle(packet)
+        }
+        conn.onClose = { [weak self] in
+            guard let self, activeConnectionID == connectionID else { return }
+            connectionClosed()
+        }
         connection = conn
         do {
             try await conn.open()
+            guard attemptID == myAttempt, !Task.isCancelled else { return }
             let response = try await conn.request(Commands.requestState())
-            guard !Task.isCancelled else { return }
+            guard attemptID == myAttempt, !Task.isCancelled else { return }
             guard let (profile, parsed) = resolveProfile(for: target, body: response.body) else {
+                teardown()
                 status = .unsupported(name: target.name)
+                publishWidget()
                 return
             }
             var state = parsed
-            if profile.requestsLdac, let ldac = try? await conn.request(Commands.requestLdacState()), let on = ldac.body.first {
-                state.flags[.ldac] = on != 0
+            if profile.requestsLdac {
+                let ldac = try? await conn.request(Commands.requestLdacState())
+                guard attemptID == myAttempt, !Task.isCancelled else { return }
+                if let on = ldac?.body.first { state.flags[.ldac] = on != 0 }
             }
             self.profile = profile
-            self.state = state
+            commitState(state)
             status = .connected
+            retryDelay = 5
             lastError = nil
             disconnectNotification = device.register(
                 forDisconnectNotification: self, selector: #selector(deviceDidDisconnect(_:device:)))
-            batteryMonitor.update(state: state, deviceName: target.name)
+            startRefreshTimer()
+            applyPendingAmbientMode()
+            batteryMonitor.update(state: state, deviceName: target.name, deviceKey: target.address)
             publishWidget()
             if state.dualConnections == true, profile.hasDualConnections { refreshDualConnections() }
         } catch {
-            guard !Task.isCancelled else { return }
-            teardown()
-            status = .failed(error.localizedDescription)
-            scheduleReconnect(after: 5)
+            guard attemptID == myAttempt, !Task.isCancelled else { return }
+            connectionFailed(error.localizedDescription, retry: device.isConnected())
         }
     }
 
     /// Override > name/UUID guess > trying every known layout.
     private func resolveProfile(for endpoint: SoundcoreEndpoint, body: [UInt8]) -> (DeviceProfile, DeviceState)? {
         let hint = modelOverride(for: endpoint.address) ?? DeviceModel.guess(name: endpoint.name, serviceCode: endpoint.modelCode)
-        if let hint {
-            let p = DeviceProfile.profile(for: hint)
-            if let s = try? p.parse(body) { return (p, s) }
-        }
-        guard let p = DeviceProfile.detect(stateBody: body, preferred: hint), let s = try? p.parse(body) else { return nil }
-        return (p, s)
+        return DeviceProfile.detectAndParse(stateBody: body, preferred: hint)
     }
 
     func modelOverride(for address: String) -> DeviceModel? {
@@ -197,43 +265,108 @@ final class DeviceController: NSObject {
     }
 
     private func teardown() {
+        activeConnectionID &+= 1
+        stopRefreshTimer()
         disconnectNotification?.unregister()
         disconnectNotification = nil
+        connection?.onPacket = nil
         connection?.onClose = nil
         connection?.close()
         connection = nil
-        state = nil
+        commitState(nil)
         profile = nil
         dualConnectionDevices = []
+        isLoadingDualConnections = false
         pendingEqualizer = nil
         equalizerInFlight = false
     }
 
     private func connectionClosed() {
-        connection = nil
-        state = nil
+        let wasConnecting = if case .connecting = status { true } else { false }
+        teardown()
         status = .noDevice
         publishWidget()
-        scheduleReconnect(after: 2)
+        if wasConnecting {
+            scheduleRetry()
+        } else {
+            scheduleReconnect(after: 2)
+        }
     }
 
-    private func scheduleReconnect(after seconds: Double) {
+    private func connectionFailed(_ message: String, retry: Bool) {
+        teardown()
+        status = .failed(message)
+        publishWidget()
+        if retry { scheduleRetry() }
+    }
+
+    private func scheduleRetry() {
+        let delay = retryDelay
+        retryDelay = min(delay * 2, 30)
+        scheduleReconnect(after: delay)
+    }
+
+    private func cancelConnectAttempt() {
+        attemptID &+= 1
         connectTask?.cancel()
+        connectTask = nil
+    }
+
+    private func scheduleReconnect(after seconds: Double, explicit: Bool = false) {
+        guard !isSleeping else { return }
+        cancelConnectAttempt()
+        let myAttempt = attemptID
         connectTask = Task {
-            try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled else { return }
-            await self.connectNow(explicit: false)
+            defer {
+                if attemptID == myAttempt { connectTask = nil }
+            }
+            if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
+            guard attemptID == myAttempt, !Task.isCancelled else { return }
+            await connectNow(explicit: explicit, attempt: myAttempt)
+        }
+    }
+
+    private func startRefreshTimer() {
+        guard status == .connected, refreshTimer == nil, !isSleeping else { return }
+        let timer = Timer.scheduledTimer(withTimeInterval: 180, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.status == .connected, !self.isSleeping else { return }
+                self.refresh()
+            }
+        }
+        timer.tolerance = 45
+        refreshTimer = timer
+    }
+
+    private func stopRefreshTimer() {
+        refreshTimer?.invalidate()
+        refreshTimer = nil
+    }
+
+    private func prepareForSleep() {
+        isSleeping = true
+        stopRefreshTimer()
+        cancelConnectAttempt()
+        if case .connecting = status {
+            teardown()
+            status = .noDevice
+            publishWidget()
         }
     }
 
     @objc private func deviceDidConnect(_ notification: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        reloadPairedDevices()
-        guard status != .connected else { return }
-        scheduleReconnect(after: 2)
+        guard !isSleeping, DeviceDiscovery.isSoundcoreCandidate(device) else { return }
+        if status == .connected {
+            reloadPairedDevices()
+        } else if connectTask == nil {
+            scheduleReconnect(after: 2)
+        } else {
+            pendingDeviceRescan = true
+        }
     }
 
     @objc private func deviceDidDisconnect(_ notification: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        guard device.addressString == endpoint?.address else { return }
+        guard notification === disconnectNotification, device.addressString == endpoint?.address else { return }
         teardown()
         status = .noDevice
         reloadPairedDevices()
@@ -244,11 +377,29 @@ final class DeviceController: NSObject {
 
     // MARK: - Inbound
 
+    private func commitState(_ newState: DeviceState?) {
+        guard newState != state else { return }
+        state = newState
+
+        let percent = newState?.lowestPercent
+        let isHeadphones = newState?.model.isHeadphones ?? false
+        let ambientMode = newState?.soundModes?.ambient
+        let spatial = newState?.spatialAudio != nil
+        let present = newState != nil
+        let soundModes = newState?.soundModes != nil
+        if menuBatteryPercent != percent { menuBatteryPercent = percent }
+        if menuIsHeadphones != isHeadphones { menuIsHeadphones = isHeadphones }
+        if menuAmbientMode != ambientMode { menuAmbientMode = ambientMode }
+        if hasSpatialAudio != spatial { hasSpatialAudio = spatial }
+        if hasState != present { hasState = present }
+        if hasSoundModes != soundModes { hasSoundModes = soundModes }
+    }
+
     private func handle(_ packet: Packet) {
         guard var s = state, let profile else { return }
         if s.apply(packet, profile: profile) {
-            state = s
-            batteryMonitor.update(state: s, deviceName: deviceName)
+            commitState(s)
+            batteryMonitor.update(state: s, deviceName: deviceName, deviceKey: endpoint?.address ?? "")
             publishWidget()
         }
     }
@@ -258,13 +409,17 @@ final class DeviceController: NSObject {
             if status != .connected { connect() }
             return
         }
+        let connectionID = activeConnectionID
+        let generation = editGeneration
         Task {
-            if let response = try? await connection.request(Commands.requestState()),
-               var fresh = try? profile.parse(response.body) {
-                if profile.requestsLdac { fresh.flags[.ldac] = state?.flags[.ldac] }
-                state = fresh
-                publishWidget()
-            }
+            guard activeConnectionID == connectionID,
+                  let response = try? await connection.request(Commands.requestState()),
+                  activeConnectionID == connectionID, editGeneration == generation,
+                  var fresh = try? profile.parse(response.body) else { return }
+            if profile.requestsLdac { fresh.flags[.ldac] = state?.flags[.ldac] }
+            commitState(fresh)
+            batteryMonitor.update(state: fresh, deviceName: deviceName, deviceKey: endpoint?.address ?? "")
+            publishWidget()
         }
     }
 
@@ -287,13 +442,17 @@ final class DeviceController: NSObject {
     private func send(_ packets: [Packet], refreshAfter: Bool = false, _ mutate: (inout DeviceState) -> Void) {
         guard var s = state, let connection, !packets.isEmpty else { return }
         mutate(&s)
-        state = s
+        editGeneration &+= 1
+        commitState(s)
         publishWidget()
+        let connectionID = activeConnectionID
         Task {
             do {
-                for packet in packets { try await connection.request(packet) }
+                try await connection.requestBatch(packets)
+                guard activeConnectionID == connectionID else { return }
                 if refreshAfter { refresh() }
             } catch {
+                guard activeConnectionID == connectionID else { return }
                 lastError = error.localizedDescription
                 refresh()
             }
@@ -310,6 +469,17 @@ final class DeviceController: NSObject {
     }
 
     func setAmbient(_ mode: AmbientSoundMode) { updateSoundModes { $0.ambient = mode } }
+
+    func setAmbientOrQueue(_ mode: AmbientSoundMode) {
+        pendingAmbientMode = mode
+        applyPendingAmbientMode()
+    }
+
+    private func applyPendingAmbientMode() {
+        guard status == .connected, let state, let mode = pendingAmbientMode else { return }
+        pendingAmbientMode = nil
+        if state.soundModes != nil { setAmbient(mode) }
+    }
 
     func cycleAmbient() {
         guard let current = state?.soundModes?.ambient, let modes = profile?.soundModes?.ambientModes,
@@ -336,11 +506,13 @@ final class DeviceController: NSObject {
 
     /// Coalesces rapid slider updates: at most one EQ packet in flight, latest value wins.
     private func applyEqualizer(presetID: UInt16, bands: [Int16]) {
-        guard var eq = state?.equalizer, let spec = profile?.equalizer else { return }
+        guard var s = state, var eq = s.equalizer, let spec = profile?.equalizer else { return }
         eq.presetID = presetID
         eq.channels = Array(repeating: bands, count: spec.channels)
-        state?.equalizer = eq
-        if state?.spatialAudio != nil { state?.spatialAudio?.isEnabled = false }
+        s.equalizer = eq
+        s.spatialAudio?.isEnabled = false
+        editGeneration &+= 1
+        commitState(s)
         pendingEqualizer = (presetID, bands)
         publishWidget()
         pumpEqualizer()
@@ -351,14 +523,17 @@ final class DeviceController: NSObject {
               let spec = profile?.equalizer, let eq = state?.equalizer else { return }
         pendingEqualizer = nil
         equalizerInFlight = true
+        let connectionID = activeConnectionID
         Task {
+            guard activeConnectionID == connectionID else { return }
             do {
                 try await connection.request(spec.packet(presetID: presetID, bands: bands, state: eq))
             } catch {
+                guard activeConnectionID == connectionID else { return }
                 lastError = error.localizedDescription
-                pendingEqualizer = nil
-                refresh()
+                if pendingEqualizer == nil { refresh() }
             }
+            guard activeConnectionID == connectionID else { return }
             equalizerInFlight = false
             pumpEqualizer()
         }
@@ -419,8 +594,10 @@ final class DeviceController: NSObject {
     func setDualConnections(_ on: Bool) {
         send([Commands.flag(Commands.setDualConnections, on)], refreshAfter: true) { $0.dualConnections = on }
         if on {
+            let connectionID = activeConnectionID
             Task {
                 try? await Task.sleep(for: .seconds(1))
+                guard activeConnectionID == connectionID, state?.dualConnections == true else { return }
                 refreshDualConnections()
             }
         } else {
@@ -446,17 +623,23 @@ final class DeviceController: NSObject {
     // MARK: Multipoint
 
     func refreshDualConnections() {
-        guard let connection, status == .connected else { return }
+        guard let connection, status == .connected, !isLoadingDualConnections else { return }
+        let connectionID = activeConnectionID
         isLoadingDualConnections = true
         Task {
-            defer { isLoadingDualConnections = false }
+            guard activeConnectionID == connectionID else { return }
+            defer {
+                if activeConnectionID == connectionID { isLoadingDualConnections = false }
+            }
             do {
                 let pages = try await connection.requestMany(Commands.requestDualConnectionDevices()) { packet in
                     guard let page = DualConnectionDevice.parsePage(packet.body) else { return true }
                     return page.index >= page.total
                 }
+                guard activeConnectionID == connectionID, state?.dualConnections != false else { return }
                 dualConnectionDevices = pages.compactMap { DualConnectionDevice.parsePage($0.body)?.devices }.flatMap { $0 }
             } catch {
+                guard activeConnectionID == connectionID else { return }
                 lastError = error.localizedDescription
             }
         }
@@ -464,12 +647,17 @@ final class DeviceController: NSObject {
 
     func setDualConnection(_ device: DualConnectionDevice, connected: Bool) {
         guard let connection else { return }
+        let connectionID = activeConnectionID
         Task {
+            guard activeConnectionID == connectionID else { return }
             do {
                 try await connection.request(Commands.dualConnection(connect: connected, mac: device.macAddress))
-                try? await Task.sleep(for: .seconds(2))
+                guard activeConnectionID == connectionID else { return }
+                try await Task.sleep(for: .seconds(2))
+                guard activeConnectionID == connectionID, state?.dualConnections != false else { return }
                 refreshDualConnections()
             } catch {
+                guard activeConnectionID == connectionID else { return }
                 lastError = error.localizedDescription
             }
         }

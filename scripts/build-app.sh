@@ -36,8 +36,8 @@ ARCH_FLAGS=()
 for arch in $ARCHS; do ARCH_FLAGS+=(--arch "$arch"); done
 
 echo "▸ Compiling $DISPLAY_NAME $VERSION ($BUILD_NUMBER) for ${ARCHS[*]}…"
-swift build -c release $ARCH_FLAGS --product SoundcoreMac
-swift build -c release $ARCH_FLAGS --product SoundcoreWidget
+swift build -c release $ARCH_FLAGS -Xlinker -dead_strip --product SoundcoreMac
+swift build -c release $ARCH_FLAGS -Xlinker -dead_strip --product SoundcoreWidget
 BIN_DIR="$(swift build -c release $ARCH_FLAGS --show-bin-path)"
 
 echo "▸ Assembling $APP_NAME.app…"
@@ -128,6 +128,13 @@ cat > "$ENTITLEMENTS" <<PLIST
 </dict>
 </plist>
 PLIST
+
+echo "▸ Generating dSYMs and stripping binaries…"
+mkdir -p "$BUILD_DIR/dSYMs"
+dsymutil "$APP/Contents/MacOS/$APP_NAME" -o "$BUILD_DIR/dSYMs/$APP_NAME.app.dSYM" 2>/dev/null || true
+dsymutil "$APPEX/Contents/MacOS/KyomeiWidget" -o "$BUILD_DIR/dSYMs/KyomeiWidget.appex.dSYM" 2>/dev/null || true
+strip -x "$APP/Contents/MacOS/$APP_NAME"
+strip -x "$APPEX/Contents/MacOS/KyomeiWidget"
 
 # Inside-out: the extension first (with its entitlements), then the app. No --deep, which
 # would re-sign the extension without its sandbox entitlements.

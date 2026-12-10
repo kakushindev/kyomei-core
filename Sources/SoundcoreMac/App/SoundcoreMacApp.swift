@@ -1,138 +1,616 @@
 import AppKit
+import Observation
 import SoundcoreKit
 import SwiftUI
 
+@MainActor
 @main
-struct SoundcoreMacApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @ViewState private var controller = AppDelegate.controller
-    @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = .system
-
-    var body: some Scene {
-        Window(Brand.name, id: "main") {
-            MainView()
-                .environment(controller)
-        }
-        .defaultSize(width: 940, height: 680)
-        .handlesExternalEvents(matching: [])
-        .commands {
-            CommandGroup(replacing: .newItem) {}
-            CommandMenu("Headphones") {
-                ForEach(Array(AmbientSoundMode.allCases.enumerated()), id: \.element) { index, mode in
-                    Button(mode.title) { controller.setAmbient(mode) }
-                        .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
-                        .disabled(controller.profile?.soundModes?.ambientModes.contains(mode) != true)
-                }
-                Button("Cycle Sound Mode") { controller.cycleAmbient() }
-                    .keyboardShortcut("m", modifiers: .command)
-                    .disabled(controller.profile?.soundModes == nil)
-                Divider()
-                if controller.state?.spatialAudio != nil {
-                    Button("Toggle Spatial Audio") {
-                        controller.setSpatialAudio(enabled: !(controller.state?.spatialAudio?.isEnabled ?? true))
-                    }
-                }
-                Button("Refresh") { controller.refresh() }
-                    .keyboardShortcut("r", modifiers: .command)
-                Button("Reconnect") { controller.connect() }
-                    .keyboardShortcut("r", modifiers: [.command, .shift])
-            }
-            CommandGroup(after: .toolbar) {
-                Picker("Appearance", selection: $appearance) {
-                    ForEach(AppAppearance.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
-                }
-                .onChange(of: appearance) { _, new in new.apply() }
-            }
-        }
-
-        MenuBarExtra {
-            MenuBarView()
-                .environment(controller)
-        } label: {
-            MenuBarLabel()
-                .environment(controller)
-        }
-        .menuBarExtraStyle(.window)
-
-        Settings {
-            AppSettingsView()
-                .environment(controller)
-        }
+enum SoundcoreMacMain {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate.shared
+        app.delegate = delegate
+        app.run()
     }
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    static let controller = DeviceController()
-    /// Set by a view that has SwiftUI's `openWindow`, since AppKit cannot open a `Window` scene.
-    static var openMainWindow: (() -> Void)?
+@Observable
+final class NavigationModel {
+    var selectedPane: Pane = .overview
+}
 
-    private var lastOtherApp: NSRunningApplication?
-    private var activatedAt: Date?
+@MainActor
+private struct MainWindowRoot: View {
+    @Bindable var navigation: NavigationModel
+    let controller: DeviceController
+
+    var body: some View {
+        MainView(selection: $navigation.selectedPane)
+            .environment(controller)
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSMenuDelegate {
+    static let shared = AppDelegate()
+    static var controller: DeviceController { shared.controller }
+
+    static let showBatteryInMenuBarKey = "showBatteryInMenuBar"
+    static let showInDockKey = "showInDock"
+
+    let controller = DeviceController()
+    let navigation = NavigationModel()
+
+    private var statusItem: NSStatusItem?
+    private var popover: NSPopover?
+    private var mainWindowController: MainWindowController?
+    private var settingsWindowController: SettingsWindowController?
+
+    private var didFinishLaunching = false
+    private var pendingURLs: [URL] = []
+    private var launchedWithAmbientURL = false
+    private var isObservingStatusItem = false
+
+    private var headphonesMenu: NSMenu?
+    private var ambientMenuItems: [(AmbientSoundMode, NSMenuItem)] = []
+    private var cycleSoundModeItem: NSMenuItem?
+    private var spatialAudioItem: NSMenuItem?
+    private var spatialAudioSeparator: NSMenuItem?
+    private var appearanceMenu: NSMenu?
+    private var appearanceMenuItems: [(AppAppearance, NSMenuItem)] = []
+
+    private override init() {
+        super.init()
+    }
+
+    // MARK: - Application Lifecycle
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        // Handle kyomei:// ourselves. Left to SwiftUI, a URL that no scene claims opens the
-        // main window, which is what made widget buttons pop the app up.
+        // Handle kyomei:// ourselves so widget clicks do not force a main window open.
         NSAppleEventManager.shared().setEventHandler(
-            self, andSelector: #selector(handleGetURL(_:withReplyEvent:)),
-            forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self, selector: #selector(appDidActivate(_:)),
-            name: NSWorkspace.didActivateApplicationNotification, object: nil)
+            self,
+            andSelector: #selector(handleGetURL(_:withReplyEvent:)),
+            forEventClass: AEEventClass(kInternetEventClass),
+            andEventID: AEEventID(kAEGetURL)
+        )
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
-        if SnapshotRenderer.runIfRequested() { return }
+        if SnapshotRenderer.runIfRequested() {
+            NSApp.terminate(nil)
+            return
+        }
         #endif
+
         SettingsMigration.runOnce()
-        AppAppearance.current.apply()
-        Self.applyActivationPolicy(showInDock: UserDefaults.standard.object(forKey: "showInDock") as? Bool ?? true)
-        Self.controller.start()
-    }
+        setupMainMenu()
+        applyAppearance(AppAppearance.current)
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+        let showInDock = UserDefaults.standard.object(forKey: Self.showInDockKey) as? Bool ?? true
+        NSApp.setActivationPolicy(showInDock ? .regular : .accessory)
 
-    @objc private func appDidActivate(_ note: Notification) {
-        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-        if app == NSRunningApplication.current {
-            activatedAt = .now
-        } else {
-            lastOtherApp = app
-            activatedAt = nil
+        setupStatusItem()
+        controller.start()
+        didFinishLaunching = true
+
+        let queued = pendingURLs
+        pendingURLs.removeAll()
+        if !queued.isEmpty {
+            for url in queued {
+                handleURL(url)
+            }
+        } else if showInDock && !launchedWithAmbientURL {
+            showMainWindow()
         }
     }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        isObservingStatusItem = false
+        closePopover()
+        controller.flushWidgetOnTerminate()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showMainWindow()
+        return true
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            receiveURL(url)
+        }
+    }
+
+    // MARK: - URL Handling
 
     @objc private func handleGetURL(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
         guard let string = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
-              let url = URL(string: string), Brand.acceptedURLSchemes.contains(url.scheme ?? "") else { return }
+              let url = URL(string: string) else { return }
+        receiveURL(url)
+    }
+
+    private func receiveURL(_ url: URL) {
+        guard Brand.acceptedURLSchemes.contains(url.scheme ?? "") else { return }
+        if !didFinishLaunching {
+            if url.host == "ambient" {
+                launchedWithAmbientURL = true
+            }
+            pendingURLs.append(url)
+            return
+        }
+        handleURL(url)
+    }
+
+    private func handleURL(_ url: URL) {
         switch url.host {
         case "ambient":
             if let raw = UInt8(url.lastPathComponent), let mode = AmbientSoundMode(rawValue: raw) {
-                Self.controller.setAmbient(mode)
+                controller.setAmbientOrQueue(mode)
             }
-            returnFocusIfActivatedByURL()
+            hideIfNoVisibleUI()
         default:
+            showMainWindow()
+        }
+    }
+
+    private var hasVisibleUI: Bool {
+        let mainVisible = mainWindowController?.window.map { $0.isVisible && !$0.isMiniaturized } ?? false
+        let settingsVisible = settingsWindowController?.window.map { $0.isVisible && !$0.isMiniaturized } ?? false
+        let popoverVisible = popover?.isShown ?? false
+        return mainVisible || settingsVisible || popoverVisible
+    }
+
+    private func hideIfNoVisibleUI() {
+        guard !hasVisibleUI else { return }
+        if NSApp.isActive {
+            NSApp.hide(nil)
+            return
+        }
+        // macOS may finish activating the app on the next turn after delivering kAEGetURL.
+        Task { @MainActor [weak self] in
+            guard let self, !self.hasVisibleUI, NSApp.isActive else { return }
+            NSApp.hide(nil)
+        }
+    }
+
+    // MARK: - Status Item & Popover
+
+    private func setupStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let button = item.button {
+            button.imagePosition = .imageLeading
+            button.target = self
+            button.action = #selector(togglePopover(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
+        statusItem = item
+        updateStatusItem()
+        startObservingStatusItem()
+    }
+
+    func updateStatusItem() {
+        guard let button = statusItem?.button else { return }
+        let symbolName = controller.menuIsHeadphones ? "headphones" : "earbuds"
+        let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: Brand.name)
+        image?.isTemplate = true
+        button.image = image
+
+        let showPercent = UserDefaults.standard.object(forKey: Self.showBatteryInMenuBarKey) as? Bool ?? true
+        if let percent = controller.menuBatteryPercent {
+            button.appearsDisabled = false
+            button.title = showPercent ? " \(percent)%" : ""
+            button.toolTip = "\(controller.deviceName) — \(percent)%"
+        } else {
+            button.appearsDisabled = true
+            button.title = ""
+            button.toolTip = Brand.name
+        }
+    }
+
+    private func startObservingStatusItem() {
+        guard !isObservingStatusItem else { return }
+        isObservingStatusItem = true
+        observeStatusItemStep()
+    }
+
+    private func observeStatusItemStep() {
+        withObservationTracking {
+            _ = self.controller.menuBatteryPercent
+            _ = self.controller.menuIsHeadphones
+            _ = self.controller.menuAmbientMode
+            _ = self.controller.hasSoundModes
+            _ = self.controller.hasSpatialAudio
+            _ = self.controller.profile
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.isObservingStatusItem else { return }
+                self.updateStatusItem()
+                self.updateHeadphonesMenu()
+                self.observeStatusItemStep()
+            }
+        }
+    }
+
+    @objc private func togglePopover(_ sender: AnyObject?) {
+        if popover?.isShown == true {
+            closePopover()
+            return
+        }
+        guard let button = statusItem?.button else { return }
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.animates = true
+        pop.delegate = self
+
+        let hosting = NSHostingController(rootView: MenuBarView().environment(controller))
+        hosting.sizingOptions = [.preferredContentSize]
+        pop.contentViewController = hosting
+        popover = pop
+
+        pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        pop.contentViewController?.view.window?.makeKey()
+    }
+
+    func closePopover() {
+        guard let pop = popover else { return }
+        pop.performClose(nil)
+        if !pop.isShown {
+            pop.contentViewController = nil
+            pop.delegate = nil
+            popover = nil
+        }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        popover?.contentViewController = nil
+        popover?.delegate = nil
+        popover = nil
+    }
+
+    // MARK: - On-Demand Windows
+
+    func showMainWindow() {
+        NSApp.unhide(nil)
+        if let existing = mainWindowController, let window = existing.window {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            existing.showWindow(nil)
+            window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
-            Self.openMainWindow?()
+            return
         }
+        let wc = MainWindowController(controller: controller) { [weak self] in
+            self?.mainWindowController = nil
+        }
+        mainWindowController = wc
+        wc.showWindow(nil)
+        wc.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
-    /// Opening the URL activates the app; if that is the only reason it is in front, give focus
-    /// back to whatever the user was using (usually the desktop).
-    private func returnFocusIfActivatedByURL() {
-        let handledAt = Date.now
-        // In front for a while already: the user is working in the app, leave it alone.
-        if NSApp.isActive, let t = activatedAt, handledAt.timeIntervalSince(t) > 1.5 { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
-            guard let self, NSApp.isActive, let t = self.activatedAt,
-                  abs(t.timeIntervalSince(handledAt)) < 2 else { return }
-            self.lastOtherApp?.activate()
+    func showSettingsWindow() {
+        NSApp.unhide(nil)
+        if let existing = settingsWindowController, let window = existing.window {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            existing.showWindow(nil)
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
         }
+        let wc = SettingsWindowController(controller: controller) { [weak self] in
+            self?.settingsWindowController = nil
+        }
+        settingsWindowController = wc
+        wc.showWindow(nil)
+        wc.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
-    static func applyActivationPolicy(showInDock: Bool) {
+    // MARK: - Policy & Appearance
+
+    func applyActivationPolicy(showInDock: Bool) {
         NSApp.setActivationPolicy(showInDock ? .regular : .accessory)
-        if showInDock { NSApp.activate(ignoringOtherApps: true) }
+        if showInDock {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    func applyAppearance(_ appearance: AppAppearance) {
+        UserDefaults.standard.set(appearance.rawValue, forKey: AppAppearance.storageKey)
+        appearance.apply()
+        updateAppearanceMenuState()
+    }
+
+    // MARK: - Native Main Menu
+
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        // App menu
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "About \(Brand.name)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettingsAction(_:)), keyEquivalent: ",")
+        settingsItem.target = self
+        appMenu.addItem(settingsItem)
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide \(Brand.name)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthersItem = NSMenuItem(title: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthersItem.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(hideOthersItem)
+        appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit \(Brand.name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        // File menu
+        let fileMenuItem = NSMenuItem()
+        let fileMenu = NSMenu(title: "File")
+        fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        fileMenuItem.submenu = fileMenu
+        mainMenu.addItem(fileMenuItem)
+
+        // Edit menu (standard responder actions for text fields)
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(redoItem)
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        // Headphones menu
+        let headphonesMenuItem = NSMenuItem()
+        let hpMenu = NSMenu(title: "Headphones")
+        hpMenu.autoenablesItems = false
+        hpMenu.delegate = self
+
+        ambientMenuItems = AmbientSoundMode.allCases.enumerated().map { index, mode in
+            let item = NSMenuItem(
+                title: mode.title,
+                action: #selector(selectAmbientModeAction(_:)),
+                keyEquivalent: "\(index + 1)"
+            )
+            item.keyEquivalentModifierMask = [.command]
+            item.tag = Int(mode.rawValue)
+            item.target = self
+            hpMenu.addItem(item)
+            return (mode, item)
+        }
+
+        let cycleItem = NSMenuItem(title: "Cycle Sound Mode", action: #selector(cycleSoundModeAction(_:)), keyEquivalent: "m")
+        cycleItem.keyEquivalentModifierMask = [.command]
+        cycleItem.target = self
+        hpMenu.addItem(cycleItem)
+        cycleSoundModeItem = cycleItem
+
+        let spatialSep = NSMenuItem.separator()
+        hpMenu.addItem(spatialSep)
+        spatialAudioSeparator = spatialSep
+
+        let spatialItem = NSMenuItem(title: "Toggle Spatial Audio", action: #selector(toggleSpatialAudioAction(_:)), keyEquivalent: "")
+        spatialItem.target = self
+        hpMenu.addItem(spatialItem)
+        spatialAudioItem = spatialItem
+
+        hpMenu.addItem(.separator())
+
+        let refreshItem = NSMenuItem(title: "Refresh", action: #selector(refreshAction(_:)), keyEquivalent: "r")
+        refreshItem.keyEquivalentModifierMask = [.command]
+        refreshItem.target = self
+        hpMenu.addItem(refreshItem)
+
+        let reconnectItem = NSMenuItem(title: "Reconnect", action: #selector(reconnectAction(_:)), keyEquivalent: "r")
+        reconnectItem.keyEquivalentModifierMask = [.command, .shift]
+        reconnectItem.target = self
+        hpMenu.addItem(reconnectItem)
+
+        headphonesMenu = hpMenu
+        headphonesMenuItem.submenu = hpMenu
+        mainMenu.addItem(headphonesMenuItem)
+
+        // View menu
+        let viewMenuItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "View")
+        let appearanceRootItem = NSMenuItem(title: "Appearance", action: nil, keyEquivalent: "")
+        let appSubmenu = NSMenu(title: "Appearance")
+        appSubmenu.delegate = self
+        appearanceMenuItems = AppAppearance.allCases.enumerated().map { index, option in
+            let item = NSMenuItem(title: option.title, action: #selector(selectAppearanceAction(_:)), keyEquivalent: "")
+            item.tag = index
+            item.target = self
+            appSubmenu.addItem(item)
+            return (option, item)
+        }
+        appearanceMenu = appSubmenu
+        appearanceRootItem.submenu = appSubmenu
+        viewMenu.addItem(appearanceRootItem)
+        viewMenuItem.submenu = viewMenu
+        mainMenu.addItem(viewMenuItem)
+
+        // Window menu (no ⌘M so Headphones > Cycle Sound Mode owns ⌘M cleanly)
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        let minimizeItem = NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        minimizeItem.keyEquivalentModifierMask = [.command, .option]
+        windowMenu.addItem(minimizeItem)
+        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windowMenu.addItem(.separator())
+        windowMenu.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
+        NSApp.mainMenu = mainMenu
+        NSApp.windowsMenu = windowMenu
+        updateHeadphonesMenu()
+        updateAppearanceMenuState()
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu === headphonesMenu {
+            updateHeadphonesMenu()
+        } else if menu === appearanceMenu {
+            updateAppearanceMenuState()
+        }
+    }
+
+    private func updateHeadphonesMenu() {
+        let availableModes = controller.profile?.soundModes?.ambientModes ?? []
+        let currentAmbient = controller.menuAmbientMode
+        for (mode, item) in ambientMenuItems {
+            item.isEnabled = availableModes.contains(mode)
+            item.state = (currentAmbient == mode) ? .on : .off
+        }
+        cycleSoundModeItem?.isEnabled = controller.hasSoundModes
+
+        let hasSpatial = controller.hasSpatialAudio
+        spatialAudioSeparator?.isHidden = !hasSpatial
+        spatialAudioItem?.isHidden = !hasSpatial
+        spatialAudioItem?.isEnabled = hasSpatial
+        spatialAudioItem?.state = (controller.state?.spatialAudio?.isEnabled == true) ? .on : .off
+    }
+
+    private func updateAppearanceMenuState() {
+        let current = AppAppearance.current
+        for (option, item) in appearanceMenuItems {
+            item.state = (option == current) ? .on : .off
+        }
+    }
+
+    // MARK: - Menu Actions
+
+    @objc private func openSettingsAction(_ sender: Any?) {
+        showSettingsWindow()
+    }
+
+    @objc private func selectAmbientModeAction(_ sender: NSMenuItem) {
+        guard let mode = AmbientSoundMode(rawValue: UInt8(sender.tag)) else { return }
+        controller.setAmbient(mode)
+    }
+
+    @objc private func cycleSoundModeAction(_ sender: Any?) {
+        controller.cycleAmbient()
+    }
+
+    @objc private func toggleSpatialAudioAction(_ sender: Any?) {
+        guard controller.hasSpatialAudio else { return }
+        controller.setSpatialAudio(enabled: !(controller.state?.spatialAudio?.isEnabled ?? true))
+    }
+
+    @objc private func refreshAction(_ sender: Any?) {
+        controller.refresh()
+    }
+
+    @objc private func reconnectAction(_ sender: Any?) {
+        controller.connect()
+    }
+
+    @objc private func selectAppearanceAction(_ sender: NSMenuItem) {
+        let cases = AppAppearance.allCases
+        guard cases.indices.contains(sender.tag) else { return }
+        applyAppearance(cases[sender.tag])
+    }
+}
+
+// MARK: - On-Demand Window Controllers
+
+@MainActor
+private final class MainWindowController: NSWindowController, NSWindowDelegate {
+    private var onClose: (() -> Void)?
+
+    init(controller: DeviceController, onClose: @escaping () -> Void) {
+        self.onClose = onClose
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 940, height: 680),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.minSize = NSSize(width: 760, height: 520)
+        window.title = Brand.name
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.toolbarStyle = .unified
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        window.center()
+        window.setFrameAutosaveName("KyomeiMainWindow")
+
+        window.contentViewController = NSHostingController(
+            rootView: MainWindowRoot(navigation: AppDelegate.shared.navigation, controller: controller)
+        )
+
+        super.init(window: window)
+        window.delegate = self
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        window?.contentViewController = nil
+        window?.contentView = nil
+        window?.delegate = nil
+        let callback = onClose
+        onClose = nil
+        callback?()
+    }
+}
+
+@MainActor
+private final class SettingsWindowController: NSWindowController, NSWindowDelegate {
+    private var onClose: (() -> Void)?
+
+    init(controller: DeviceController, onClose: @escaping () -> Void) {
+        self.onClose = onClose
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 440, height: 560),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Settings"
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        window.center()
+        window.setFrameAutosaveName("KyomeiSettingsWindow")
+
+        let hosting = NSHostingController(rootView: AppSettingsView().environment(controller))
+        hosting.sizingOptions = [.preferredContentSize]
+        window.contentViewController = hosting
+
+        super.init(window: window)
+        window.delegate = self
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        window?.contentViewController = nil
+        window?.contentView = nil
+        window?.delegate = nil
+        let callback = onClose
+        onClose = nil
+        callback?()
     }
 }

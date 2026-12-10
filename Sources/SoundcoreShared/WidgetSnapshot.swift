@@ -44,12 +44,46 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         caseLevel: Level(percent: 60, isCharging: true), ambientMode: 0, availableModes: [0, 1, 2],
         equalizerName: "Acoustic", updated: .now)
 
+    /// Compares all fields except `updated`.
+    public func contentEquals(_ other: WidgetSnapshot) -> Bool {
+        isConnected == other.isConnected &&
+        isHeadphones == other.isHeadphones &&
+        ambientMode == other.ambientMode &&
+        left == other.left &&
+        right == other.right &&
+        caseLevel == other.caseLevel &&
+        availableModes == other.availableModes &&
+        equalizerName == other.equalizerName &&
+        deviceName == other.deviceName
+    }
+
     /// `~/Library/Application Support/Kyomei/widget.json` in the user's real home, which
     /// is also correct from inside the widget's sandbox container.
-    public static var fileURL: URL {
-        let home = getpwuid(getuid()).flatMap { String(validatingCString: $0.pointee.pw_dir) } ?? NSHomeDirectory()
+    public static let fileURL: URL = {
+        let home = realHomeDirectory() ?? NSHomeDirectory()
         return URL(fileURLWithPath: home)
             .appendingPathComponent("Library/Application Support/\(Brand.asciiName)/widget.json")
+    }()
+
+    private static func realHomeDirectory() -> String? {
+        let uid = getuid()
+        let suggested = sysconf(_SC_GETPW_R_SIZE_MAX)
+        var bufSize = suggested > 0 ? Int(suggested) : 4096
+        while bufSize <= 65_536 {
+            var pwd = passwd()
+            var result: UnsafeMutablePointer<passwd>?
+            var buffer = [CChar](repeating: 0, count: bufSize)
+            let outcome: (rc: Int32, path: String?) = buffer.withUnsafeMutableBufferPointer { ptr in
+                guard let base = ptr.baseAddress else { return (ENOMEM, nil) }
+                let rc = getpwuid_r(uid, &pwd, base, bufSize, &result)
+                guard rc == 0, result != nil, let dir = pwd.pw_dir else { return (rc, nil) }
+                return (0, String(cString: dir))
+            }
+            if outcome.rc == 0 { return outcome.path }
+            if outcome.rc != ERANGE { return nil }
+            bufSize *= 2
+        }
+        return nil
     }
 
     public static func load() -> WidgetSnapshot? {
@@ -61,10 +95,30 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
 
     public func save() throws {
         let url = Self.fileURL
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .secondsSince1970
-        try encoder.encode(self).write(to: url, options: .atomic)
+        let data = try encoder.encode(self)
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch where Self.isMissingDirectoryError(error) {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+        }
+    }
+
+    private static func isMissingDirectoryError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if nsError.domain == NSCocoaErrorDomain && nsError.code == CocoaError.fileNoSuchFile.rawValue {
+            return true
+        }
+        if nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOENT) {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError,
+           underlying.domain == NSPOSIXErrorDomain && underlying.code == Int(ENOENT) {
+            return true
+        }
+        return false
     }
 
     /// URL the widget opens to switch sound mode through the app.
