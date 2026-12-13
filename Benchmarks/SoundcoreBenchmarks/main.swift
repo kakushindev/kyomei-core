@@ -298,3 +298,21 @@ print("\n--- Round 2 New APIs ---")
 for r in round2Results {
     print("\(pad(r.name, 30)) \(rpad(String(format: "%.1f", r.medianNs), 10)) \(rpad(String(format: "%.1f", r.minNs), 10)) \(rpad(String(format: "%.1f", r.p95Ns), 10))")
 }
+
+// Apply the same stereo edit and check a saved profile, as the EQ editor does during a drag.
+let editBands = d1202EQ.customBands([5, 10, 15, 20, 25, 30, 35, 40])
+let savedBands = Array(editBands.prefix(8))
+let arrayEdit = benchmark("EQ/ArrayEdit", iterations: 100_000) {
+    var eq = d1202EqState
+    eq.channels = Array(repeating: editBands, count: d1202EQ.channels)
+    return eq.visible == savedBands ? 1 : 0
+}
+let inlineEdit = benchmark("EQ/InlineEdit", iterations: 100_000) {
+    var eq = d1202EqState
+    eq.setBands(editBands, channels: d1202EQ.channels)
+    return eq.visibleEquals(savedBands) ? 1 : 0
+}
+precondition(arrayEdit.checksum == inlineEdit.checksum && inlineEdit.checksum == 720_000)
+for r in [arrayEdit, inlineEdit] {
+    print("\(pad(r.name, 30)) \(rpad(String(format: "%.1f", r.medianNs), 10)) \(rpad(String(format: "%.1f", r.minNs), 10)) \(rpad(String(format: "%.1f", r.p95Ns), 10))")
+}

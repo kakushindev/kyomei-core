@@ -549,6 +549,14 @@ public struct EqualizerState: Sendable, Equatable {
                 initializedCount = count
             }
         }
+
+        func visibleEquals(_ bands: [Int16]) -> Bool {
+            guard bands.count == 8 else { return false }
+            for index in 0..<8 {
+                if firstEight[index] != bands[index] { return false }
+            }
+            return true
+        }
     }
 
     private enum ChannelStorage: Sendable, Equatable {
@@ -571,6 +579,23 @@ public struct EqualizerState: Sendable, Equatable {
                 let second = channels[1].map { bands in FixedBands { bands[$0] } }
                 self = .stereo(first, second)
             }
+        }
+
+        init(repeating bands: [Int16], count: Int) {
+            if bands.count == 10 {
+                switch count {
+                case 1:
+                    self = .mono(FixedBands { bands[$0] })
+                    return
+                case 2:
+                    let fixed = FixedBands { bands[$0] }
+                    self = .stereo(fixed, fixed)
+                    return
+                default:
+                    break
+                }
+            }
+            self = .array(Array(repeating: bands, count: count))
         }
 
         var channels: [[Int16]?] {
@@ -596,6 +621,20 @@ public struct EqualizerState: Sendable, Equatable {
                 }
                 return EqualizerState.defaultChannel(visibleOnly: visibleOnly)
             }
+        }
+
+        func visibleEquals(_ bands: [Int16]) -> Bool {
+            switch self {
+            case let .mono(first):
+                if let first { return first.visibleEquals(bands) }
+            case let .stereo(first, second):
+                if let primary = first ?? second { return primary.visibleEquals(bands) }
+            case let .array(channels):
+                if let first = channels.first(where: { $0 != nil }).flatMap({ $0 }) {
+                    return bands.elementsEqual(first.prefix(8))
+                }
+            }
+            return bands == EqualizerState.defaultVisibleBands
         }
     }
 
@@ -629,6 +668,16 @@ public struct EqualizerState: Sendable, Equatable {
     public var primary: [Int16] { channelStorage.primary(visibleOnly: false) }
     public var visible: [Int16] { channelStorage.primary(visibleOnly: true) }
     public var isCustom: Bool { presetID == Self.customPresetID }
+
+    /// Sets the same bands on every channel. The channel count must be nonnegative.
+    public mutating func setBands(_ bands: [Int16], channels: Int) {
+        channelStorage = ChannelStorage(repeating: bands, count: channels)
+    }
+
+    /// Compares against the bands returned by `visible` without creating a new array.
+    public func visibleEquals(_ bands: [Int16]) -> Bool {
+        channelStorage.visibleEquals(bands)
+    }
 
     static func read(_ r: inout ByteReader, channels: Int, bands: Int) throws -> EqualizerState {
         let id = try r.u16le()
