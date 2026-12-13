@@ -969,3 +969,14 @@ func equalizerWritersProduceExactBytes(model: DeviceModel) throws {
         [0, 0x42, 1, 0, 1, 0, 1], [0, 0x42, 1, 0, 1, 1, 1],
     ])
 }
+
+@Test func deviceStatePreservesDictionaryAPI() {
+    var state = DeviceState(model: .d1202)
+    let flags: [DeviceFlag: Bool] = [.touchTone: false, .ldac: true]
+    state.flags = flags
+    #expect(state.flags == flags)
+    state.flags.removeValue(forKey: .ldac)
+    #expect(Array(state.flags.keys) == [.touchTone])
+    #expect(state.flagValues[.touchTone] == false)
+    #expect(state.flagValues[.ldac] == nil)
+}

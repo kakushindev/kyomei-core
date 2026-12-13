@@ -210,7 +210,7 @@ struct ConnectionsView: View {
                 SettingsGroup("Multipoint") {
                     SettingsToggle(title: "Connect to Two Devices", detail: "Keep two Bluetooth connections open at once.",
                                    isOn: Binding(get: { enabled }, set: { controller.setDualConnections($0) }))
-                    if state.flags[.ldac] == true {
+                    if state.flagValues[.ldac] == true {
                         Label("Multipoint may be unavailable while LDAC is on.", systemImage: "info.circle")
                             .font(.callout)
                             .foregroundStyle(.secondary)
@@ -298,7 +298,7 @@ struct DeviceSettingsView: View {
             ForEach(flags) { flag in
                 if flag != flags.first { Divider() }
                 SettingsToggle(title: flag.title, detail: flag.detail, isOn: Binding(
-                    get: { state.flags[flag] ?? false }, set: { controller.setFlag(flag, $0) }
+                    get: { state.flagValues[flag] ?? false }, set: { controller.setFlag(flag, $0) }
                 ))
             }
         }

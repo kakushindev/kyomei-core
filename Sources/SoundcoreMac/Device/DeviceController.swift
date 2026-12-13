@@ -268,13 +268,13 @@ final class DeviceController: NSObject {
     }
 
     private func fetchInitialLdac(on connection: RFCOMMConnection, connectionID: UInt64) {
-        let initialValue = state?.flags[.ldac]
+        let initialValue = state?.flagValues[.ldac]
         Task { [weak self] in
             guard self?.activeConnectionID == connectionID,
                   let on = (try? await connection.request(Commands.requestLdacState()))?.body.first,
                   let self, activeConnectionID == connectionID, var state,
-                  state.flags[.ldac] == initialValue, state.flags[.ldac] != (on != 0) else { return }
-            state.flags[.ldac] = on != 0
+                  state.flagValues[.ldac] == initialValue, state.flagValues[.ldac] != (on != 0) else { return }
+            state.flagValues[.ldac] = on != 0
             commitState(state)
         }
     }
@@ -476,7 +476,7 @@ final class DeviceController: NSObject {
                   let response = try? await connection.request(Commands.requestState()),
                   activeConnectionID == connectionID, editGeneration == generation,
                   var fresh = try? profile.parse(response.body) else { return }
-            if profile.requestsLdac { fresh.flags[.ldac] = state?.flags[.ldac] }
+            if profile.requestsLdac { fresh.flagValues[.ldac] = state?.flagValues[.ldac] }
             guard commitState(fresh) else { return }
             checkBattery()
             publishWidget()
@@ -655,7 +655,7 @@ final class DeviceController: NSObject {
 
     func setFlag(_ flag: DeviceFlag, _ on: Bool) {
         guard let command = profile?.flagCommands[flag] else { return }
-        send([Commands.flag(command, on)], refreshAfter: flag == .ldac) { $0.flags[flag] = on }
+        send([Commands.flag(command, on)], refreshAfter: flag == .ldac) { $0.flagValues[flag] = on }
     }
 
     func setDualConnections(_ on: Bool) {

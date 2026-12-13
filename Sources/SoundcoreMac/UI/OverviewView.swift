@@ -90,7 +90,7 @@ struct OverviewView: View {
                     }
                 }
                 ForEach(Array(quick)) { flag in
-                    Toggle(isOn: Binding(get: { s.flags[flag] ?? false }, set: { controller.setFlag(flag, $0) })) {
+                    Toggle(isOn: Binding(get: { s.flagValues[flag] ?? false }, set: { controller.setFlag(flag, $0) })) {
                         Label(flag.title, systemImage: flag.symbol).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }

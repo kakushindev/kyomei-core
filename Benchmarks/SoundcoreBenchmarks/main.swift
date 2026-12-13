@@ -1,15 +1,6 @@
 import Foundation
 import SoundcoreKit
 
-@inline(never)
-func blackHole<T>(_ value: T) -> Int {
-    withUnsafeBytes(of: value) { raw in
-        var h = 0
-        for b in raw { h = (h &* 31) &+ Int(b) }
-        return h
-    }
-}
-
 func hex(_ s: String) -> [UInt8] {
     s.split(whereSeparator: { $0 == " " || $0 == "\n" }).map { UInt8($0, radix: 16)! }
 }

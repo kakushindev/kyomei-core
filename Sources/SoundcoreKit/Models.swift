@@ -161,7 +161,22 @@ public struct DeviceState: Sendable, Equatable {
     public var equalizer: EqualizerState?
     public var buttons: ButtonState?
     public var bassUpButton: Bool?
-    public var flags = DeviceFlagMap()
+    package var flagValues = DeviceFlagMap()
+
+    public var flags: [DeviceFlag: Bool] {
+        get {
+            var result: [DeviceFlag: Bool] = [:]
+            result.reserveCapacity(flagValues.count)
+            for flag in DeviceFlag.allCases {
+                if let value = flagValues[flag] { result[flag] = value }
+            }
+            return result
+        }
+        set {
+            flagValues = DeviceFlagMap()
+            for (flag, value) in newValue { flagValues[flag] = value }
+        }
+    }
     public var dualConnections: Bool?
     public var autoPowerOff: AutoPowerOff?
     public var limitHighVolume: LimitHighVolume?
@@ -185,7 +200,7 @@ public struct DeviceState: Sendable, Equatable {
         lhs.firmwareLeft == rhs.firmwareLeft &&
         lhs.firmwareRight == rhs.firmwareRight &&
         lhs.serialStorage == rhs.serialStorage &&
-        lhs.flags == rhs.flags &&
+        lhs.flagValues == rhs.flagValues &&
         lhs.buttons == rhs.buttons &&
         lhs.equalizer == rhs.equalizer
     }
@@ -207,10 +222,10 @@ public struct DeviceState: Sendable, Equatable {
         do {
             switch packet.command {
             case Commands.state:
-                let previousLdac = profile.requestsLdac ? flags[.ldac] : nil
+                let previousLdac = profile.requestsLdac ? flagValues[.ldac] : nil
                 self = try profile.parse(packet.body)
                 // LDAC is reported separately on some models.
-                if profile.requestsLdac, flags[.ldac] == nil { flags[.ldac] = previousLdac }
+                if profile.requestsLdac, flagValues[.ldac] == nil { flagValues[.ldac] = previousLdac }
                 return true
             case Commands.soundModesUpdate:
                 guard let spec = profile.soundModes else { return false }
@@ -234,7 +249,7 @@ public struct DeviceState: Sendable, Equatable {
                 return true
             case Commands.ldacState:
                 guard profile.flagCommands[.ldac] != nil else { return false }
-                flags[.ldac] = try ByteReader.withBytes(packet.body) { try $0.bool() }
+                flagValues[.ldac] = try ByteReader.withBytes(packet.body) { try $0.bool() }
                 return true
             default:
                 return false
@@ -515,7 +530,7 @@ enum Profiles {
         s.firmwareLeft = try Firmware.read(&r)
         try s.readSerial(&r)
         if model == .a3027 {
-            s.flags[.wearingDetection] = try r.bool()
+            s.flagValues[.wearingDetection] = try r.bool()
         } else if r.remaining >= 7 {
             try r.skip(3)  // unknown, touch control, dual connections
             s.autoPowerOff = try AutoPowerOff.read(&r)
@@ -547,13 +562,13 @@ enum Profiles {
         s.soundModeCycle = AmbientSoundModeCycle(byte: try r.u8())
         s.soundModes = try SoundModeSpecs.a3040.decode(&r)
         try r.skip(6)
-        s.flags[.ldac] = try r.bool()
+        s.flagValues[.ldac] = try r.bool()
         s.dualConnections = try r.bool()
         try r.skip(2)
         s.autoPowerOff = try AutoPowerOff.read(&r)
         s.limitHighVolume = try LimitHighVolume.read(&r)
-        s.flags[.voicePrompt] = try r.bool()
-        s.flags[.lowBatteryPrompt] = try r.bool()
+        s.flagValues[.voicePrompt] = try r.bool()
+        s.flagValues[.lowBatteryPrompt] = try r.bool()
         try r.skip(5)
         let hEnabled = try r.bool()
         let hVol = try HearID.readChannels(&r, channels: 2, bands: 10)
@@ -614,15 +629,15 @@ enum Profiles {
         s.soundModeCycle = AmbientSoundModeCycle(byte: try r.u8())
         s.soundModes = try SoundModeSpecs.a3035.decode(&r)
         try r.skip(1)
-        s.flags[.autoPlayPause] = try r.bool()
+        s.flagValues[.autoPlayPause] = try r.bool()
         try r.skip(4)
-        s.flags[.ldac] = try r.bool()
+        s.flagValues[.ldac] = try r.bool()
         s.dualConnections = try r.bool()
         try r.skip(2)
         s.autoPowerOff = try AutoPowerOff.read(&r)
         s.limitHighVolume = try LimitHighVolume.read(&r)
-        s.flags[.ambientSoundModeVoicePrompt] = try r.bool()
-        s.flags[.batteryAlert] = try r.bool()
+        s.flagValues[.ambientSoundModeVoicePrompt] = try r.bool()
+        s.flagValues[.batteryAlert] = try r.bool()
         return s
     }
 
@@ -655,8 +670,8 @@ enum Profiles {
         try r.skip(11)
         s.buttons = try ButtonState.read(&r, spec: a3949Buttons)
         try r.skip(4)
-        s.flags[.gamingMode] = try r.bool()
-        s.flags[.touchTone] = try r.bool()
+        s.flagValues[.gamingMode] = try r.bool()
+        s.flagValues[.touchTone] = try r.bool()
         return s
     }
 
@@ -682,11 +697,11 @@ enum Profiles {
         s.soundModeCycle = AmbientSoundModeCycle(byte: try r.u8())
         s.soundModes = try SoundModeSpecs.a3959.decode(&r)
         try r.skip(1)
-        s.flags[.touchTone] = try r.bool()
+        s.flagValues[.touchTone] = try r.bool()
         s.dualConnections = try r.bool()
-        s.flags[.surroundSound] = try r.bool()
+        s.flagValues[.surroundSound] = try r.bool()
         s.autoPowerOff = try AutoPowerOff.read(&r)
-        s.flags[.lowBatteryPrompt] = try r.bool()
+        s.flagValues[.lowBatteryPrompt] = try r.bool()
         let gaming = try r.bool()
         try r.skip(12)
         // Gaming mode needs firmware 01.60 or newer on both buds.
@@ -697,7 +712,7 @@ enum Profiles {
         case let (nil, r?): firmware = r
         case (nil, nil): firmware = 0
         }
-        if firmware >= 160 { s.flags[.gamingMode] = gaming }
+        if firmware >= 160 { s.flagValues[.gamingMode] = gaming }
         return s
     }
 
@@ -745,19 +760,19 @@ enum Profiles {
         try r.skip(6)
         s.caseBattery = Battery(rawLevel: try r.u8(), scale: BatteryScale(max: 5))
         try r.skip(1)
-        s.flags[.soundLeakCompensation] = try r.bool()
+        s.flagValues[.soundLeakCompensation] = try r.bool()
         try r.skip(1)
-        s.flags[.gamingMode] = try r.bool()
-        s.flags[.touchTone] = try r.bool()
+        s.flagValues[.gamingMode] = try r.bool()
+        s.flagValues[.touchTone] = try r.bool()
         try r.skip(2)
         _ = try r.bool()  // dual connections (not exposed for this model)
-        s.flags[.surroundSound] = try r.bool()
+        s.flagValues[.surroundSound] = try r.bool()
         s.limitHighVolume = try LimitHighVolume.read(&r)
-        s.flags[.autoPlayPause] = try r.bool()
-        s.flags[.wearingTone] = try r.bool()
+        s.flagValues[.autoPlayPause] = try r.bool()
+        s.flagValues[.wearingTone] = try r.bool()
         s.autoPowerOff = try AutoPowerOff.read(&r)
-        s.flags[.touchLock] = try r.bool()
-        s.flags[.lowBatteryPrompt] = try r.bool()
+        s.flagValues[.touchLock] = try r.bool()
+        s.flagValues[.lowBatteryPrompt] = try r.bool()
         return s
     }
 
@@ -790,17 +805,17 @@ enum Profiles {
         s.soundModeCycle = AmbientSoundModeCycle(byte: try r.u8())
         s.soundModes = try SoundModeSpecs.a3957.decode(&r)
         try r.skip(1)
-        s.flags[.wearingTone] = try r.bool()
-        s.flags[.lowBatteryPrompt] = try r.bool()
-        s.flags[.ldac] = try r.bool()
+        s.flagValues[.wearingTone] = try r.bool()
+        s.flagValues[.lowBatteryPrompt] = try r.bool()
+        s.flagValues[.ldac] = try r.bool()
         s.dualConnections = try r.bool()
         s.autoPowerOff = try AutoPowerOff.read(&r)
         s.limitHighVolume = try LimitHighVolume.read(&r)
         try r.skip(1 + 6)  // immersive experience, unknown
-        s.flags[.soundLeakCompensation] = try r.bool()
-        s.flags[.wearingDetection] = try r.bool()
-        s.flags[.touchTone] = try r.bool()
-        s.flags[.gamingMode] = try r.bool()
+        s.flagValues[.soundLeakCompensation] = try r.bool()
+        s.flagValues[.wearingDetection] = try r.bool()
+        s.flagValues[.touchTone] = try r.bool()
+        s.flagValues[.gamingMode] = try r.bool()
         try r.skip(1 + 6)  // pressure sensitivity, unknown
         return s
     }
@@ -837,12 +852,12 @@ enum Profiles {
         s.soundModeCycle = AmbientSoundModeCycle(byte: try r.u8())
         s.soundModes = try SoundModeSpecs.a3955.decode(&r)
         try r.skip(6 + 1 + 1)  // unknown, ANC personalised to ear canal, unknown
-        s.flags[.touchTone] = try r.bool()
+        s.flagValues[.touchTone] = try r.bool()
         s.dualConnections = try r.bool()
         s.limitHighVolume = try LimitHighVolume.read(&r)
         s.autoPowerOff = try AutoPowerOff.read(&r)
         try r.skip(1)
-        s.flags[.lowBatteryPrompt] = try r.bool()
+        s.flagValues[.lowBatteryPrompt] = try r.bool()
         return s
     }
 
@@ -878,13 +893,13 @@ enum Profiles {
         s.buttons = try ButtonState.read(&r, spec: a3936Buttons)
         s.soundModeCycle = AmbientSoundModeCycle(byte: try r.u8())
         s.soundModes = try SoundModeSpecs.a3936.decode(&r)
-        s.flags[.touchTone] = try r.bool()
+        s.flagValues[.touchTone] = try r.bool()
         s.caseBattery = Battery(rawLevel: try r.u8(), scale: BatteryScale(max: 10))
         try r.skip(1)  // color
-        s.flags[.ldac] = try r.bool()
+        s.flagValues[.ldac] = try r.bool()
         s.dualConnections = try r.bool()
         s.autoPowerOff = try AutoPowerOff.read(&r)
-        s.flags[.gamingMode] = try r.bool()
+        s.flagValues[.gamingMode] = try r.bool()
         return s
     }
 
@@ -915,9 +930,9 @@ enum Profiles {
         try r.skip(1)
         s.soundModes = try SoundModeSpecs.d1202.decode(&r)
         try r.skip(1)
-        s.flags[.touchTone] = try r.bool()
-        s.flags[.lowBatteryPrompt] = try r.bool()
-        s.flags[.ldac] = try r.bool()
+        s.flagValues[.touchTone] = try r.bool()
+        s.flagValues[.lowBatteryPrompt] = try r.bool()
+        s.flagValues[.ldac] = try r.bool()
         s.dualConnections = try r.bool()
         s.autoPowerOff = try AutoPowerOff.read(&r)
         s.limitHighVolume = try LimitHighVolume.read(&r)

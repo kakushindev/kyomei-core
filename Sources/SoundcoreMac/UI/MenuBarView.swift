@@ -167,7 +167,7 @@ struct MenuBarView: View {
     private func quickControls(_ state: DeviceState, profile: DeviceProfile) -> some View {
         let hasSpatial = state.spatialAudio != nil && state.equalizer != nil && profile.equalizer != nil
         let flags: [DeviceFlag] = [.gamingMode, .ldac].filter {
-            state.flags[$0] != nil && profile.flagCommands[$0] != nil
+            state.flagValues[$0] != nil && profile.flagCommands[$0] != nil
         }
         if hasSpatial || !flags.isEmpty {
             VStack(spacing: 6) {
@@ -177,7 +177,7 @@ struct MenuBarView: View {
                     }
                 }
                 ForEach(flags) { flag in
-                    if let enabled = state.flags[flag] {
+                    if let enabled = state.flagValues[flag] {
                         quickToggle(flag.title, flag.symbol, enabled) { controller.setFlag(flag, $0) }
                             .help(flag.detail ?? flag.title)
                     }
