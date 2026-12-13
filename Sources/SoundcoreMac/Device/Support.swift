@@ -55,28 +55,34 @@ final class CustomEqualizerStore {
     }
 }
 
-/// Posts a notification once when a bud drops to 20 % while not charging.
+/// A charging cycle or a reading above the threshold rearms each earbud.
 @MainActor
 final class BatteryMonitor {
     private var warned: Set<String> = []
     private var authorized = false
-
-    var isEnabled: Bool {
-        get { UserDefaults.standard.object(forKey: "lowBatteryNotifications") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "lowBatteryNotifications") }
+    static let thresholds = [10, 20, 30, 40, 50]
+    static let thresholdKey = "lowBatteryThreshold"
+    var threshold: Int {
+        let value = UserDefaults.standard.integer(forKey: Self.thresholdKey)
+        return Self.thresholds.contains(value) ? value : 20
     }
 
+    static let enabledKey = "lowBatteryNotifications"
+    private var isEnabled: Bool { UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true }
+
     func update(state: DeviceState, deviceName: String, deviceKey: String = "") {
+        let threshold = self.threshold
+        if warned.isEmpty, state.left.percent > threshold, (state.right?.percent ?? 100) > threshold { return }
         if let right = state.right {
-            check("\(deviceKey):left", state.left, deviceName: deviceName, part: "Left earbud")
-            check("\(deviceKey):right", right, deviceName: deviceName, part: "Right earbud")
+            check("\(deviceKey):left", state.left, threshold: threshold, deviceName: deviceName, part: "Left earbud")
+            check("\(deviceKey):right", right, threshold: threshold, deviceName: deviceName, part: "Right earbud")
         } else {
-            check("\(deviceKey):main", state.left, deviceName: deviceName, part: "Battery")
+            check("\(deviceKey):main", state.left, threshold: threshold, deviceName: deviceName, part: "Battery")
         }
     }
 
-    private func check(_ key: String, _ battery: Battery, deviceName: String, part: String) {
-        if battery.isCharging || battery.percent > 20 {
+    private func check(_ key: String, _ battery: Battery, threshold: Int, deviceName: String, part: String) {
+        if battery.isCharging || battery.percent > threshold {
             warned.remove(key)
             return
         }

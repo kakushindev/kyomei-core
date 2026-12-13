@@ -235,5 +235,3 @@ func formatDecibels(_ tenths: Int16) -> String {
     let sign = tenths < 0 ? "-" : tenths > 0 ? "+" : ""
     return "\(sign)\(magnitude / 10).\(magnitude % 10)"
 }
-
-let equalizerFrequencies = [100, 200, 400, 800, 1600, 3200, 6400, 12800]

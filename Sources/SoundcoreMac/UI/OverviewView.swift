@@ -3,111 +3,112 @@ import SwiftUI
 
 struct OverviewView: View {
     @Environment(DeviceController.self) private var controller
+    @ViewState private var showDetails = false
 
     var body: some View {
         if let s = controller.state, let p = controller.profile {
             ScrollView {
                 VStack(spacing: 16) {
-                    hero(s)
-                    if p.soundModes != nil { ModeSwitcher() }
-                    HStack(alignment: .top, spacing: 16) {
-                        if let eq = s.equalizer { equalizerCard(eq, s) }
-                        quickSettings(s, p)
+                    HStack(spacing: 20) {
+                        DeviceStage(mode: s.soundModes?.ambient, isHeadphones: s.model.isHeadphones)
+                            .frame(width: 200, height: 148)
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(controller.deviceName)
+                                .font(.system(.title, design: .rounded, weight: .semibold))
+                                .lineLimit(2)
+                            HStack(spacing: 6) {
+                                StatusDot(color: .green)
+                                Text(s.tws.map { $0.isConnected ? "Both earbuds connected" : "One earbud connected" } ?? "Connected")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
-                    infoCard(s, p)
+                    .frame(maxWidth: .infinity)
+                    BatteryRow(state: s).padding(.horizontal, 6).glassPanel()
+                    if p.soundModes != nil { ModeSwitcher() }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: 16) {
+                            if let eq = s.equalizer { equalizerCard(eq, s).frame(minWidth: 245) }
+                            quickSettings(s, p).frame(minWidth: 226)
+                        }
+                        VStack(spacing: 16) {
+                            if let eq = s.equalizer { equalizerCard(eq, s) }
+                            quickSettings(s, p)
+                        }
+                    }
+                    DisclosureGroup("Device Information", isExpanded: $showDetails) {
+                        infoCard(s).padding(.top, 6)
+                    }
+                    .font(.callout)
+                    .padding(.horizontal, 6)
                 }
-                .padding(20)
-                .frame(maxWidth: 780)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 22)
+                .frame(maxWidth: 810)
                 .frame(maxWidth: .infinity)
             }
-            .scrollContentBackground(.hidden)
         }
-    }
-
-    private func hero(_ s: DeviceState) -> some View {
-        let mode = s.soundModes?.ambient
-        return VStack(spacing: 18) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(controller.deviceName).font(.title2.weight(.semibold))
-                    Text(subtitle(s)).font(.callout).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if let mode {
-                    Label(mode.title, systemImage: mode.symbol)
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10).padding(.vertical, 5)
-                        .foregroundStyle(.white)
-                        .background(mode.gradient, in: Capsule())
-                        .contentTransition(.opacity)
-                        .animation(.smooth, value: mode)
-                }
-            }
-            DeviceStage(mode: mode, isHeadphones: s.model.isHeadphones)
-                .frame(height: 190)
-            BatteryRow(state: s)
-        }
-        .padding(20)
-        .glassPanel(cornerRadius: 26, tint: mode?.tint)
-    }
-
-    private func subtitle(_ s: DeviceState) -> String {
-        var parts = [s.model.displayName]
-        if let tws = s.tws { parts.append(tws.isConnected ? "Both earbuds" : "Single earbud") }
-        if s.flags[.ldac] == true { parts.append("LDAC") }
-        return parts.joined(separator: " · ")
     }
 
     private func equalizerCard(_ eq: EqualizerState, _ s: DeviceState) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             PanelTitle(title: "Equalizer", symbol: "slider.vertical.3", trailing: controller.equalizerName(s))
             EqualizerCurve(tenths: eq.visible, tint: s.soundModes?.ambient.tint ?? .accentColor)
-                .frame(height: 84)
-            if let presets = controller.profile?.equalizer?.presets {
+                .frame(height: 66)
+            if let spec = controller.profile?.equalizer {
                 Menu {
-                    ForEach(presets) { preset in
+                    ForEach(spec.presets) { preset in
                         Button(preset.name) { controller.selectPreset(preset) }
                     }
                 } label: {
                     Label("Choose Preset", systemImage: "music.note.list")
                 }
+                .disabled(spec.requiresBothEarbuds && s.tws?.isConnected == false)
                 .menuStyle(.borderlessButton)
                 .fixedSize()
+                if spec.requiresBothEarbuds && s.tws?.isConnected == false {
+                    Text("Connect both earbuds to change the EQ.").font(.caption).foregroundStyle(.secondary)
+                } else if s.spatialAudio?.isEnabled == true {
+                    Text("Changing the EQ turns off Spatial Audio.").font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
         .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .glassPanel()
     }
 
+    @ViewBuilder
     private func quickSettings(_ s: DeviceState, _ p: DeviceProfile) -> some View {
         let quick = p.flags.filter { [.ldac, .gamingMode, .surroundSound, .wearingDetection, .touchLock].contains($0) }.prefix(3)
-        return VStack(alignment: .leading, spacing: 12) {
-            PanelTitle(title: "Quick Settings", symbol: "switch.2")
-            if let spatial = s.spatialAudio {
-                Toggle(isOn: Binding(get: { spatial.isEnabled }, set: { controller.setSpatialAudio(enabled: $0) })) {
-                    Label("Spatial Audio", systemImage: "dot.radiowaves.left.and.right")
+        if !quick.isEmpty || s.spatialAudio != nil || (s.dualConnections != nil && p.hasDualConnections) {
+            VStack(alignment: .leading, spacing: 12) {
+                PanelTitle(title: "Quick Settings", symbol: "switch.2")
+                if let spatial = s.spatialAudio {
+                    Toggle(isOn: Binding(get: { spatial.isEnabled }, set: { controller.setSpatialAudio(enabled: $0) })) {
+                        Label("Spatial Audio", systemImage: "dot.radiowaves.left.and.right").frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
-            }
-            ForEach(Array(quick)) { flag in
-                Toggle(isOn: Binding(get: { s.flags[flag] ?? false }, set: { controller.setFlag(flag, $0) })) {
-                    Label(flag.title, systemImage: flag.symbol)
+                ForEach(Array(quick)) { flag in
+                    Toggle(isOn: Binding(get: { s.flags[flag] ?? false }, set: { controller.setFlag(flag, $0) })) {
+                        Label(flag.title, systemImage: flag.symbol).frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
-            }
-            if let dual = s.dualConnections, p.hasDualConnections {
-                Toggle(isOn: Binding(get: { dual }, set: { controller.setDualConnections($0) })) {
-                    Label("Multipoint", systemImage: "laptopcomputer.and.iphone")
+                if let dual = s.dualConnections, p.hasDualConnections {
+                    Toggle(isOn: Binding(get: { dual }, set: { controller.setDualConnections($0) })) {
+                        Label("Multipoint", systemImage: "laptopcomputer.and.iphone").frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            .toggleStyle(.switch)
+            .padding(18)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .glassPanel()
         }
-        .toggleStyle(.switch)
-        .padding(18)
-        .frame(maxWidth: 270, maxHeight: .infinity, alignment: .topLeading)
-        .glassPanel()
     }
 
-    private func infoCard(_ s: DeviceState, _ p: DeviceProfile) -> some View {
+    private func infoCard(_ s: DeviceState) -> some View {
         Grid(alignment: .leading, horizontalSpacing: 28, verticalSpacing: 9) {
             info("Model", "\(s.model.displayName) (\(s.model.rawValue))")
             info("Firmware", s.firmware ?? "—")

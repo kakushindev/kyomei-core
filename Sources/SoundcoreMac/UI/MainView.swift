@@ -17,6 +17,18 @@ enum Pane: String, CaseIterable, Identifiable {
         }
     }
 
+    var color: Color {
+        switch self {
+        case .overview: .blue
+        case .soundModes: .indigo
+        case .equalizer: .pink
+        case .spatialAudio: .purple
+        case .controls: .orange
+        case .connections: .teal
+        case .device: .gray
+        }
+    }
+
     var symbol: String {
         switch self {
         case .overview: "earbuds"
@@ -48,6 +60,7 @@ enum Pane: String, CaseIterable, Identifiable {
 struct MainView: View {
     @Environment(DeviceController.self) private var controller
     @Binding var selection: Pane
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(selection: Binding<Pane> = .constant(.overview)) {
         self._selection = selection
@@ -57,8 +70,17 @@ struct MainView: View {
         let panes = Pane.available(for: controller.profile)
         let current = panes.contains(selection) ? selection : .overview
         HStack(spacing: 0) {
-            VStack(spacing: 2) {
+            VStack(spacing: 4) {
+                Text(Brand.name).font(.title3.weight(.semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10).padding(.vertical, 12)
                 ForEach(panes) { pane in
+                    if pane == .soundModes || pane == .controls || (pane == .connections && !panes.contains(.controls)) {
+                        Text(pane == .soundModes ? "Audio" : "Headphones")
+                            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.leading, 10).padding(.top, 14).padding(.bottom, 2)
+                    }
                     SidebarButton(pane: pane, isSelected: pane == current) { selection = pane }
                 }
                 Spacer(minLength: 8)
@@ -68,7 +90,7 @@ struct MainView: View {
             .padding(.top, 36)
             .padding(.bottom, 10)
             .frame(width: 210)
-            .background(Color(nsColor: .windowBackgroundColor).opacity(0.6))
+            .background(.bar)
 
             Divider()
 
@@ -79,15 +101,15 @@ struct MainView: View {
                     if controller.status == .connected, controller.hasState {
                         detail(for: current)
                             .id(current)
-                            .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 8)), removal: .opacity))
+                            .transition(.opacity)
                     } else {
                         ConnectionStateView()
                             .transition(.opacity)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .animation(.smooth(duration: 0.28), value: current)
-                .animation(.smooth(duration: 0.35), value: controller.status)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: current)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: controller.status)
             }
             .overlay(alignment: .bottom) { ErrorToast() }
         }
@@ -101,7 +123,7 @@ struct MainView: View {
                 Text(pane.title)
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
-                if controller.status == .connected {
+                if controller.status == .connected && pane != .overview {
                     Text(controller.deviceName)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -146,18 +168,20 @@ private struct SidebarButton: View {
         Button(action: action) {
             HStack(spacing: 9) {
                 Image(systemName: pane.symbol)
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                    .frame(width: 17)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 23, height: 23)
+                    .background(pane.color.gradient, in: RoundedRectangle(cornerRadius: 6))
                     .accessibilityHidden(true)
                 Text(pane.title)
                     .fontWeight(isSelected ? .semibold : .regular)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 9)
-            .padding(.vertical, 6)
+            .padding(.vertical, 5)
             .background {
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(Color.primary.opacity(isSelected ? 0.12 : isHovered ? 0.06 : 0))
+                RoundedRectangle(cornerRadius: 9)
+                    .fill(Color.primary.opacity(isSelected ? 0.09 : isHovered ? 0.05 : 0))
             }
             .contentShape(RoundedRectangle(cornerRadius: 7))
         }
@@ -167,59 +191,70 @@ private struct SidebarButton: View {
     }
 }
 
-/// Current device plus a menu of every paired Soundcore device.
-struct DeviceSwitcher: View {
+struct PairedDeviceMenu: View {
     @Environment(DeviceController.self) private var controller
-    var compact = false
 
     var body: some View {
         Menu {
             Section("Paired Soundcore Devices") {
                 ForEach(controller.pairedDevices) { device in
+                    let active = controller.status == .connected && device.address == controller.endpoint?.address
                     Button {
                         controller.connect(to: device.address)
                     } label: {
-                        let active = device.address == controller.endpoint?.address && controller.status == .connected
-                        Label("\(device.name)\(device.isConnected ? "" : " — not connected")",
-                              systemImage: active ? "checkmark.circle.fill" : (device.isConnected ? "circle.fill" : "circle"))
+                        Label(device.name, systemImage: active ? "checkmark" : device.isConnected ? "circle.fill" : "circle")
                     }
+                    .disabled(active)
                 }
             }
             Divider()
-            Button("Bluetooth Settings…") { openBluetoothSettings() }
+            Button("Bluetooth Settings…", action: openBluetoothSettings)
         } label: {
-            HStack(spacing: 10) {
-                ZStack {
-                    Circle().fill((controller.menuAmbientMode ?? .normal).gradient).frame(width: 30, height: 30)
-                    Image(systemName: controller.menuIsHeadphones ? "headphones" : "earbuds")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.callout.weight(.semibold)).lineLimit(1)
-                    HStack(spacing: 5) {
-                        StatusDot(color: dotColor)
-                        Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(.secondary)
-            }
-            .padding(10)
-            .contentShape(Rectangle())
+            Label("Switch Headphones", systemImage: "chevron.up.chevron.down")
+                .labelStyle(.iconOnly)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .glassPanel(cornerRadius: 14, interactive: !compact, style: compact ? .card : .floating)
-        .onAppear { controller.reloadPairedDevices() }
+        .fixedSize()
+        .accessibilityLabel("Switch Headphones")
         .help("Switch headphones")
+    }
+}
+
+private struct DeviceSwitcher: View {
+    @Environment(DeviceController.self) private var controller
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: controller.menuIsHeadphones ? "headphones" : "earbuds")
+                .font(.title3)
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.head)
+                HStack(spacing: 5) {
+                    StatusDot(color: dotColor)
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+            PairedDeviceMenu()
+        }
+        .padding(10)
+        .glassPanel(cornerRadius: 14)
+        .task {
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            controller.reloadPairedDevices()
+        }
     }
 
     private var title: String {
-        switch controller.status {
+        let name = switch controller.status {
         case .connecting(let name): name
         default: controller.endpoint?.name ?? "No headphones"
         }
+        let prefix = "soundcore "
+        return name.lowercased().hasPrefix(prefix) ? String(name.dropFirst(prefix.count)) : name
     }
 
     private var dotColor: Color {
@@ -270,7 +305,7 @@ struct ConnectionStateView: View {
             ContentUnavailableView {
                 Label("Model Not Recognised", systemImage: "questionmark.circle")
             } description: {
-                Text("\(name) answered, but its settings layout doesn't match a supported model. If you know the model, pick it below.")
+                Text("\(name) answered, but its settings layout doesn't match a supported model. If you know the model, choose it here.")
             } actions: {
                 ModelOverrideMenu()
             }
@@ -283,13 +318,21 @@ struct ConnectionStateView: View {
                 Button("Try Again") { controller.connect() }
             }
         default:
-            ContentUnavailableView {
-                Label("No Soundcore Headphones", systemImage: "earbuds")
-            } description: {
-                Text("Connect your headphones to this Mac in Bluetooth settings, or pick a paired device below. The app connects automatically.")
-            } actions: {
-                Button("Open Bluetooth Settings") { openBluetoothSettings() }
-                Button("Try Again") { controller.connect() }
+            VStack(spacing: 14) {
+                DeviceStage(mode: nil, isHeadphones: false)
+                    .frame(width: 250, height: 150)
+                Text("Connect Your Headphones").font(.title2.weight(.semibold))
+                Text("Open the case or turn on your headphones. Choose a paired device in the sidebar, or pair it in Bluetooth settings.")
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: 330)
+                HStack {
+                    Button("Try Again") { controller.connect() }
+                    Button("Bluetooth Settings…", action: openBluetoothSettings)
+                        .buttonStyle(.borderedProminent)
+                }
+                .controlSize(.large)
+                .padding(.top, 4)
             }
         }
     }

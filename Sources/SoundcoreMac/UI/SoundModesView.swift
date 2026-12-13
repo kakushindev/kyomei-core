@@ -3,25 +3,48 @@ import SwiftUI
 
 struct SoundModesView: View {
     @Environment(DeviceController.self) private var controller
+    @ViewState private var draggedLevel: UInt8?
+    @ViewState private var copiedMode: AmbientSoundMode?
 
     var body: some View {
-        if let m = controller.state?.soundModes, let spec = controller.profile?.soundModes {
-            ScrollView {
-                VStack(spacing: 16) {
-                    ModeSwitcher()
-                    if !spec.noiseCancelingModes.isEmpty || spec.manualLevel != nil {
-                        noiseCanceling(m, spec)
+        if let modes = controller.state?.soundModes, let spec = controller.profile?.soundModes {
+            SettingsPane {
+                SettingsGroup("Listening Mode") {
+                    Picker("Listening Mode", selection: Binding(
+                        get: { modes.ambient }, set: { controller.setAmbient($0) }
+                    )) {
+                        ForEach(spec.ambientModes) { mode in
+                            Text(mode.title).tag(mode)
+                        }
                     }
-                    if !spec.transparencyModes.isEmpty || spec.manualTransparency != nil {
-                        transparency(m, spec)
-                    }
-                    if let cycle = controller.state?.soundModeCycle, controller.profile?.hasSoundModeCycle == true {
-                        cycleCard(cycle)
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    HStack {
+                        Text(copiedMode.map { "\($0.title) link copied" } ?? "Use a mode link with Open URLs in Shortcuts.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        Spacer()
+                        Menu("Copy Mode Link") {
+                            ForEach(spec.ambientModes) { mode in
+                                Button(mode.title) {
+                                    let clipboard = NSPasteboard.general
+                                    clipboard.clearContents()
+                                    let link = WidgetSnapshot.ambientURL(mode.rawValue)
+                                    copiedMode = clipboard.setString(link.absoluteString, forType: .string) ? mode : nil
+                                }
+                            }
+                        }
+                        .fixedSize()
                     }
                 }
-                .padding(20)
-                .frame(maxWidth: 780)
-                .frame(maxWidth: .infinity)
+                if !spec.noiseCancelingModes.isEmpty || spec.manualLevel != nil {
+                    noiseCanceling(modes, spec)
+                }
+                if !spec.transparencyModes.isEmpty || spec.manualTransparency != nil {
+                    transparency(modes, spec)
+                }
+                if let cycle = controller.state?.soundModeCycle, controller.profile?.hasSoundModeCycle == true {
+                    touchCycle(cycle)
+                }
             }
         }
     }
@@ -30,165 +53,173 @@ struct SoundModesView: View {
         controller.updateSoundModes(change)
     }
 
-    // MARK: Noise cancelling
-
-    private func noiseCanceling(_ m: SoundModes, _ spec: SoundModeSpec) -> some View {
-        let tint = AmbientSoundMode.noiseCanceling.tint
-        return VStack(alignment: .leading, spacing: 16) {
-            PanelTitle(title: "Noise Cancelling", symbol: AmbientSoundMode.noiseCanceling.symbol,
-                       trailing: m.ambient == .noiseCanceling ? "Active" : nil)
-
+    private func noiseCanceling(_ modes: SoundModes, _ spec: SoundModeSpec) -> some View {
+        SettingsGroup("Noise Cancelling") {
             if !spec.noiseCancelingModes.isEmpty {
-                OptionTiles(options: spec.noiseCancelingModes, selection: m.noiseCanceling,
-                            title: \.title, symbol: \.symbol, tint: tint) { mode in update { $0.noiseCanceling = mode } }
-            }
-
-            Group {
-                switch m.noiseCanceling {
-                case .adaptive:
-                    if let style = spec.adaptiveLevel {
-                        row("Current Strength") { readOnlyLevel(m.adaptiveLevel, style) }
-                    }
-                    if spec.realTimeAdaptive {
-                        toggle("Real-Time Adaptation", "Continuously adjusts to your environment and fit.", m.realTimeAdaptive) { v in update { $0.realTimeAdaptive = v } }
-                    }
-                    if spec.environmentDetection {
-                        toggle("Environment Detection", "Adapts to the noise level around you.", m.environmentDetection) { v in update { $0.environmentDetection = v } }
-                    }
-                    if let range = spec.adaptiveSensitivity {
-                        row("Sensitivity") {
-                            LevelPills(range: range, value: min(range.upperBound, max(range.lowerBound, m.adaptiveSensitivity)), tint: tint) { v in update { $0.adaptiveSensitivity = v } }
-                        }
-                    }
-                case .manual:
-                    if let style = spec.manualLevel { row("Strength") { editableLevel(m.manualLevel, style, tint) { v in update { $0.manualLevel = v } } } }
-                case .multiScene:
-                    OptionTiles(options: spec.multiSceneModes, selection: m.multiScene, title: \.title, symbol: \.symbol, tint: tint) { scene in
-                        update { $0.multiScene = scene }
-                    }
-                case .transportation:
-                    OptionTiles(options: spec.transportationModes, selection: m.transportation, title: \.title, symbol: \.symbol, tint: tint) { mode in
-                        update { $0.transportation = mode }
-                    }
-                case .custom:
-                    if let range = spec.customLevel {
-                        row("Custom Strength") {
-                            Slider(value: Binding(get: { Double(min(10, m.customLevel)) }, set: { v in update { $0.customLevel = UInt8(v) } }),
-                                   in: Double(range.lowerBound)...Double(range.upperBound), step: 1)
-                                .frame(maxWidth: 240)
-                        }
-                    }
-                default:
-                    EmptyView()
+                modePicker("Noise Cancelling Mode", options: spec.noiseCancelingModes,
+                           selection: modes.noiseCanceling, title: \.title) { mode in
+                    update { $0.noiseCanceling = mode }
                 }
             }
-            .transition(.opacity.combined(with: .move(edge: .top)))
+
+            switch modes.noiseCanceling {
+            case .adaptive:
+                if let style = spec.adaptiveLevel {
+                    LabeledContent("Current Strength", value: levelDescription(modes.adaptiveLevel, style))
+                }
+                if spec.realTimeAdaptive {
+                    toggle("Real-Time Adaptation", "Adjusts to your surroundings and fit.", modes.realTimeAdaptive) { value in
+                        update { $0.realTimeAdaptive = value }
+                    }
+                }
+                if spec.environmentDetection {
+                    toggle("Environment Detection", "Adjusts to the noise around you.", modes.environmentDetection) { value in
+                        update { $0.environmentDetection = value }
+                    }
+                }
+                if let range = spec.adaptiveSensitivity {
+                    levelPicker("Sensitivity", value: modes.adaptiveSensitivity, in: range) { value in
+                        update { $0.adaptiveSensitivity = value }
+                    }
+                }
+            case .manual:
+                if let style = spec.manualLevel {
+                    switch style {
+                    case .numeric(let range):
+                        levelPicker("Strength", value: modes.manualLevel, in: range) { value in
+                            update { $0.manualLevel = value }
+                        }
+                    case .named(let names):
+                        SettingsPicker("Strength", selection: Binding(
+                            get: { modes.manualLevel },
+                            set: { value in update { $0.manualLevel = value } }
+                        )) {
+                            ForEach(names, id: \.0) { Text($0.1).tag($0.0) }
+                        }
+                    }
+                }
+            case .multiScene:
+                modePicker("Scene", options: spec.multiSceneModes, selection: modes.multiScene, title: \.title) { scene in
+                    update { $0.multiScene = scene }
+                }
+            case .transportation:
+                modePicker("Transportation", options: spec.transportationModes,
+                           selection: modes.transportation, title: \.title) { mode in
+                    update { $0.transportation = mode }
+                }
+            case .custom:
+                if let range = spec.customLevel {
+                    levelSlider("Custom Strength", value: modes.customLevel, in: range) { value in
+                        update { $0.customLevel = value }
+                    }
+                }
+            default:
+                EmptyView()
+            }
 
             if spec.windNoise {
                 Divider()
-                toggle("Wind Noise Reduction", m.windNoiseDetected ? "Wind detected right now." : nil, m.windNoiseSuppression) { v in
-                    update { $0.windNoiseSuppression = v }
+                toggle("Wind Noise Reduction", modes.windNoiseDetected ? "Wind detected" : nil, modes.windNoiseSuppression) { value in
+                    update { $0.windNoiseSuppression = value }
                 }
             }
         }
-        .animation(.smooth(duration: 0.3), value: m.noiseCanceling)
-        .padding(18)
-        .glassPanel(tint: m.ambient == .noiseCanceling ? tint : nil)
     }
 
-    // MARK: Transparency
-
-    private func transparency(_ m: SoundModes, _ spec: SoundModeSpec) -> some View {
-        let tint = AmbientSoundMode.transparency.tint
-        return VStack(alignment: .leading, spacing: 16) {
-            PanelTitle(title: "Transparency", symbol: AmbientSoundMode.transparency.symbol,
-                       trailing: m.ambient == .transparency ? "Active" : nil)
+    private func transparency(_ modes: SoundModes, _ spec: SoundModeSpec) -> some View {
+        SettingsGroup("Transparency") {
             if !spec.transparencyModes.isEmpty {
-                Picker("Mode", selection: Binding(get: { m.transparency }, set: { v in update { $0.transparency = v } })) {
-                    ForEach(spec.transparencyModes) { Text($0.title).tag($0) }
+                modePicker("Transparency Mode", options: spec.transparencyModes, selection: modes.transparency, title: \.title) { mode in
+                    update { $0.transparency = mode }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
             }
-            if let range = spec.manualTransparency, spec.transparencyModes.isEmpty || m.transparency == .manual {
-                row("Level") { LevelPills(range: range, value: m.manualTransparencyLevel, tint: tint) { v in update { $0.manualTransparencyLevel = v } } }
+            if let range = spec.manualTransparency, spec.transparencyModes.isEmpty || modes.transparency == .manual {
+                levelPicker("Level", value: modes.manualTransparencyLevel, in: range) { value in
+                    update { $0.manualTransparencyLevel = value }
+                }
             }
         }
-        .padding(18)
-        .glassPanel(tint: m.ambient == .transparency ? tint : nil)
     }
 
-    // MARK: Cycle
+    private func touchCycle(_ cycle: AmbientSoundModeCycle) -> some View {
+        SettingsGroup("Touch Cycle") {
+            Text("Choose which modes the Switch Sound Mode action cycles through.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Divider()
+            cycleToggle(.noiseCanceling, cycle: cycle, keyPath: \.noiseCanceling)
+            cycleToggle(.transparency, cycle: cycle, keyPath: \.transparency)
+            cycleToggle(.normal, cycle: cycle, keyPath: \.normal)
+        }
+    }
 
-    private func cycleCard(_ cycle: AmbientSoundModeCycle) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            PanelTitle(title: "Touch Cycle", symbol: "arrow.triangle.2.circlepath")
-            Text("Modes the “Switch Sound Mode” touch action steps through.").font(.callout).foregroundStyle(.secondary)
+    private func cycleToggle(_ mode: AmbientSoundMode, cycle: AmbientSoundModeCycle,
+                             keyPath: WritableKeyPath<AmbientSoundModeCycle, Bool>) -> some View {
+        SettingsToggle(title: mode.title, isOn: Binding(get: { cycle[keyPath: keyPath] }, set: { isOn in
+            var next = cycle
+            next[keyPath: keyPath] = isOn
+            controller.setSoundModeCycle(next)
+        }))
+    }
+
+    private func modePicker<Mode: Identifiable & Hashable & Sendable>(
+        _ label: String, options: [Mode], selection: Mode, title: KeyPath<Mode, String>,
+        set: @escaping @MainActor @Sendable (Mode) -> Void
+    ) -> some View {
+        SettingsPicker(label, selection: Binding(get: { selection }, set: set)) {
+            ForEach(options) { mode in Text(mode[keyPath: title]).tag(mode) }
+        }
+    }
+
+    private func toggle(_ title: String, _ detail: String?, _ value: Bool,
+                        _ set: @escaping @MainActor @Sendable (Bool) -> Void) -> some View {
+        SettingsToggle(title: title, detail: detail, isOn: Binding(get: { value }, set: set))
+    }
+
+    private func levelPicker(_ title: String, value: UInt8, in range: ClosedRange<UInt8>,
+                             set: @escaping @MainActor @Sendable (UInt8) -> Void) -> some View {
+        SettingsPicker(title, selection: Binding(
+            get: { min(range.upperBound, max(range.lowerBound, value)) }, set: set
+        )) {
+            ForEach(Array(range), id: \.self) { level in
+                Text(level, format: .number).tag(level)
+            }
+        }
+    }
+
+    private func levelSlider(_ title: String, value: UInt8, in range: ClosedRange<UInt8>,
+                             set: @escaping @MainActor @Sendable (UInt8) -> Void) -> some View {
+        let level = draggedLevel ?? min(range.upperBound, max(range.lowerBound, value))
+        return LabeledContent(title) {
             HStack(spacing: 10) {
-                cycleToggle(.noiseCanceling, cycle.noiseCanceling) { var c = cycle; c.noiseCanceling = $0; return c }
-                cycleToggle(.transparency, cycle.transparency) { var c = cycle; c.transparency = $0; return c }
-                cycleToggle(.normal, cycle.normal) { var c = cycle; c.normal = $0; return c }
+                Slider(value: Binding(get: { Double(level) }, set: { value in
+                    if draggedLevel != nil { draggedLevel = UInt8(value) }
+                    else { set(UInt8(value)) }
+                }),
+                       in: Double(range.lowerBound)...Double(range.upperBound), step: 1) {
+                    Text(title)
+                } onEditingChanged: { editing in
+                    if editing { draggedLevel = level; return }
+                    guard let draggedLevel else { return }
+                    self.draggedLevel = nil
+                    set(draggedLevel)
+                }
+                .labelsHidden()
+                .frame(maxWidth: 200)
+                Text(level, format: .number)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
         }
-        .padding(18)
-        .glassPanel()
     }
 
-    private func cycleToggle(_ mode: AmbientSoundMode, _ on: Bool, _ make: @escaping @MainActor @Sendable (Bool) -> AmbientSoundModeCycle) -> some View {
-        Toggle(isOn: Binding(get: { on }, set: { controller.setSoundModeCycle(make($0)) })) {
-            Label(mode.title, systemImage: mode.symbol)
-        }
-        .toggleStyle(.button)
-        .tint(mode.tint)
-        .frame(maxWidth: .infinity)
-    }
-
-    // MARK: Building blocks
-
-    private func row<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            content()
-        }
-    }
-
-    private func toggle(_ title: String, _ detail: String?, _ value: Bool, _ set: @escaping @MainActor @Sendable (Bool) -> Void) -> some View {
-        Toggle(isOn: Binding(get: { value }, set: set)) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
-            }
-        }
-        .toggleStyle(.switch)
-    }
-
-    @ViewBuilder
-    private func editableLevel(_ value: UInt8, _ style: LevelStyle, _ tint: Color, _ set: @escaping @MainActor @Sendable (UInt8) -> Void) -> some View {
+    private func levelDescription(_ value: UInt8, _ style: LevelStyle) -> String {
         switch style {
         case .numeric(let range):
-            LevelPills(range: range, value: min(range.upperBound, max(range.lowerBound, value)), tint: tint, onChange: set)
+            return min(range.upperBound, max(range.lowerBound, value)).formatted()
         case .named(let names):
-            Picker("", selection: Binding(get: { value }, set: set)) {
-                ForEach(names, id: \.0) { Text($0.1).tag($0.0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: 300)
-        }
-    }
-
-    @ViewBuilder
-    private func readOnlyLevel(_ value: UInt8, _ style: LevelStyle) -> some View {
-        switch style {
-        case .numeric(let range):
-            LevelPills(range: range, value: min(range.upperBound, max(range.lowerBound, value)),
-                       tint: AmbientSoundMode.noiseCanceling.tint, isReadOnly: true) { _ in }
-        case .named(let names):
-            Text(names.first { $0.0 == value }?.1 ?? "—")
-                .font(.callout.weight(.medium))
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(AmbientSoundMode.noiseCanceling.tint.opacity(0.15), in: Capsule())
+            return names.first { $0.0 == value }?.1 ?? "—"
         }
     }
 }
