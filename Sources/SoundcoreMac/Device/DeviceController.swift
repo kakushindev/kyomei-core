@@ -190,31 +190,36 @@ final class DeviceController: NSObject {
             }
         }
         let connectionID = activeConnectionID
-        func openChannel(to target: SoundcoreEndpoint) async throws -> RFCOMMConnection {
+        func handshake(_ target: SoundcoreEndpoint) async throws -> (RFCOMMConnection, DeviceProfile, DeviceState)? {
             let conn = RFCOMMConnection(device: device, channelID: target.channelID)
             connection = conn
             try await conn.open()
-            return conn
+            try Task.checkCancellation()
+            let response = try await conn.request(Commands.requestState())
+            guard conn.isOpen else { throw TransportError.notOpen }
+            guard let (profile, state) = resolveProfile(for: target, body: response.body) else { return nil }
+            return (conn, profile, state)
         }
 
         do {
-            var resolvedEndpoint = candidate.isConnected ? candidate.endpoint : DeviceDiscovery.endpoint(fromCachedRecordsOf: device)
-            var openedConnection: RFCOMMConnection?
-            if resolvedEndpoint == nil, let cached = DeviceDiscovery.cachedEndpoint(for: device) {
-                do {
-                    openedConnection = try await openChannel(to: cached)
-                    resolvedEndpoint = cached
-                } catch {
-                    guard attemptID == myAttempt, !Task.isCancelled else { return }
+            let known = candidate.isConnected ? candidate.endpoint : DeviceDiscovery.endpoint(fromCachedRecordsOf: device)
+            var resolvedEndpoint = known ?? DeviceDiscovery.cachedEndpoint(for: device)
+            var session: (RFCOMMConnection, DeviceProfile, DeviceState)?
+            if let cached = resolvedEndpoint {
+                // A stale channel can open successfully but fail to return a usable state.
+                session = try? await handshake(cached)
+                guard attemptID == myAttempt, activeConnectionID == connectionID, !Task.isCancelled else { return }
+                if session == nil {
                     connection?.close()
                     connection = nil
                     DeviceDiscovery.invalidateCachedEndpoint(address: cached.address)
+                    resolvedEndpoint = nil
                 }
             }
             if resolvedEndpoint == nil {
                 resolvedEndpoint = await DeviceDiscovery.endpoint(for: device)
             }
-            guard attemptID == myAttempt, !Task.isCancelled else { return }
+            guard attemptID == myAttempt, activeConnectionID == connectionID, !Task.isCancelled else { return }
             guard let target = resolvedEndpoint else {
                 if device.isConnected() {
                     status = .unsupported(name: candidate.name)
@@ -225,9 +230,15 @@ final class DeviceController: NSObject {
                 return
             }
 
-            let conn = if let openedConnection { openedConnection } else { try await openChannel(to: target) }
+            if session == nil { session = try await handshake(target) }
             guard attemptID == myAttempt, activeConnectionID == connectionID, !Task.isCancelled else { return }
             endpoint = target
+            guard let (conn, profile, state) = session else {
+                teardown()
+                status = .unsupported(name: target.name)
+                publishWidget()
+                return
+            }
             if let index = pairedDevices.firstIndex(where: { $0.address == target.address }) {
                 let resolved = PairedDevice(address: target.address, name: candidate.name, isConnected: device.isConnected(), endpoint: target)
                 if pairedDevices[index] != resolved { pairedDevices[index] = resolved }
@@ -239,14 +250,6 @@ final class DeviceController: NSObject {
             conn.onClose = { [weak self] in
                 guard let self, activeConnectionID == connectionID else { return }
                 connectionClosed()
-            }
-            let response = try await conn.request(Commands.requestState())
-            guard attemptID == myAttempt, !Task.isCancelled else { return }
-            guard let (profile, state) = resolveProfile(for: target, body: response.body) else {
-                teardown()
-                status = .unsupported(name: target.name)
-                publishWidget()
-                return
             }
             self.profile = profile
             commitState(state)
