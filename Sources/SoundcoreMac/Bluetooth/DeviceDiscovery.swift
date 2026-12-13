@@ -85,6 +85,7 @@ enum DeviceDiscovery {
     /// Refreshes SDP records and resolves the vendor channel.
     static func endpoint(for device: IOBluetoothDevice) async -> SoundcoreEndpoint? {
         await SDPQuery.run(on: device)
+        guard !Task.isCancelled else { return nil }
         return endpoint(fromCachedRecordsOf: device)
     }
 
@@ -116,24 +117,39 @@ enum DeviceDiscovery {
 
 @MainActor
 private enum ChannelCache {
+    private static var entries: [String: (channelID: UInt8, modelCode: String)] = [:]
+    private static var misses: Set<String> = []
+
     private static func key(for address: String) -> String { "rfcommChannel.\(address)" }
 
     static func cachedEndpoint(for device: IOBluetoothDevice) -> SoundcoreEndpoint? {
-        guard let address = device.addressString, !address.isEmpty,
-              let entry = UserDefaults.standard.dictionary(forKey: key(for: address)),
-              let value = entry["channelID"] as? Int, let channelID = UInt8(exactly: value), channelID != 0,
-              let modelCode = entry["modelCode"] as? String else { return nil }
+        guard let address = device.addressString, !address.isEmpty, !misses.contains(address) else { return nil }
+        if entries[address] == nil {
+            guard let entry = UserDefaults.standard.dictionary(forKey: key(for: address)),
+                  let value = entry["channelID"] as? Int, let channel = UInt8(exactly: value), channel != 0,
+                  let model = entry["modelCode"] as? String else {
+                misses.insert(address)
+                return nil
+            }
+            entries[address] = (channel, model)
+        }
+        guard let entry = entries[address] else { return nil }
         return SoundcoreEndpoint(address: address, name: device.name ?? "Soundcore",
-                                 channelID: channelID, modelCode: modelCode)
+                                 channelID: entry.channelID, modelCode: entry.modelCode)
     }
 
     static func save(_ endpoint: SoundcoreEndpoint) {
         guard !endpoint.address.isEmpty else { return }
+        if let old = entries[endpoint.address], old.channelID == endpoint.channelID, old.modelCode == endpoint.modelCode { return }
+        misses.remove(endpoint.address)
+        entries[endpoint.address] = (endpoint.channelID, endpoint.modelCode)
         UserDefaults.standard.set(["channelID": Int(endpoint.channelID), "modelCode": endpoint.modelCode],
                                   forKey: key(for: endpoint.address))
     }
 
     static func invalidate(address: String) {
+        entries[address] = nil
+        misses.insert(address)
         UserDefaults.standard.removeObject(forKey: key(for: address))
     }
 }

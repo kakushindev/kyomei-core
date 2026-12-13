@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
 
     private var statusItem: NSStatusItem?
     private var popover: NSPopover?
+    private var reclaimTask: Task<Void, Never>?
     private var mainWindowController: MainWindowController?
     private var settingsWindowController: SettingsWindowController?
 
@@ -262,6 +263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             return
         }
         guard let button = statusItem?.button else { return }
+        reclaimTask?.cancel()
         let pop = NSPopover()
         pop.behavior = .transient
         pop.animates = true
@@ -298,6 +300,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     // MARK: - On-Demand Windows
 
     func showMainWindow() {
+        reclaimTask?.cancel()
         NSApp.unhide(nil)
         if let existing = mainWindowController, let window = existing.window {
             if window.isMiniaturized { window.deminiaturize(nil) }
@@ -308,6 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         }
         let wc = MainWindowController(controller: controller) { [weak self] in
             self?.mainWindowController = nil
+            self?.reclaimAllocatorPagesAfterClose()
         }
         mainWindowController = wc
         wc.showWindow(nil)
@@ -316,6 +320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
     }
 
     func showSettingsWindow() {
+        reclaimTask?.cancel()
         NSApp.unhide(nil)
         if let existing = settingsWindowController, let window = existing.window {
             if window.isMiniaturized { window.deminiaturize(nil) }
@@ -326,6 +331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         }
         let wc = SettingsWindowController(controller: controller) { [weak self] in
             self?.settingsWindowController = nil
+            self?.reclaimAllocatorPagesAfterClose()
         }
         settingsWindowController = wc
         wc.showWindow(nil)
@@ -545,10 +551,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         guard cases.indices.contains(sender.tag) else { return }
         applyAppearance(cases[sender.tag])
     }
-}
 
-private func reclaimAllocatorPagesAfterClose() {
-    DispatchQueue.main.async { _ = malloc_zone_pressure_relief(nil, 0) }
+    private func reclaimAllocatorPagesAfterClose() {
+        reclaimTask?.cancel()
+        reclaimTask = Task { [weak self] in
+            guard (try? await Task.sleep(for: .seconds(2))) != nil,
+                  let self, !hasVisibleUI else { return }
+            DispatchQueue.global(qos: .utility).async { _ = malloc_zone_pressure_relief(nil, 0) }
+        }
+    }
 }
 
 // MARK: - On-Demand Window Controllers
@@ -595,7 +606,6 @@ private final class MainWindowController: NSWindowController, NSWindowDelegate {
         let callback = onClose
         onClose = nil
         callback?()
-        reclaimAllocatorPagesAfterClose()
     }
 }
 
@@ -638,6 +648,5 @@ private final class SettingsWindowController: NSWindowController, NSWindowDelega
         let callback = onClose
         onClose = nil
         callback?()
-        reclaimAllocatorPagesAfterClose()
     }
 }

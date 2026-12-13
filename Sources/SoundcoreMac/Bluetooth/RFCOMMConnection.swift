@@ -63,21 +63,29 @@ final class RFCOMMConnection: NSObject {
         deinit { bytes.deallocate() }
     }
 
+    private enum Response {
+        case single(Packet)
+        case pages([Packet])
+    }
+
+    @MainActor
     private final class Reply {
-        let id: UUID
+        enum State {
+            case receiving
+            case waiting(CheckedContinuation<Response, Error>)
+            case finished(Result<Response, Error>)
+        }
+
         let command: Command
-        let continuation: AsyncThrowingStream<[Packet], Error>.Continuation
         let silence: Duration
         let isLast: ((Packet) -> Bool)?
+        var state = State.receiving
         var packets: [Packet] = []
         var silenceTask: Task<Void, Never>?
         var deadlineTask: Task<Void, Never>?
 
-        init(id: UUID, command: Command, continuation: AsyncThrowingStream<[Packet], Error>.Continuation,
-             silence: Duration, isLast: ((Packet) -> Bool)?) {
-            self.id = id
+        init(command: Command, silence: Duration, isLast: ((Packet) -> Bool)?) {
             self.command = command
-            self.continuation = continuation
             self.silence = silence
             self.isLast = isLast
         }
@@ -179,8 +187,9 @@ final class RFCOMMConnection: NSObject {
     private func sendWithRetries(_ packet: Packet) async throws -> Packet {
         for attempt in 1...3 {
             do {
-                let packets = try await collect(packet, silence: .milliseconds(500 * attempt))
-                return packets[0]
+                let response = try await collect(packet, silence: .milliseconds(500 * attempt))
+                guard case .single(let ack) = response else { preconditionFailure("Expected one acknowledgement") }
+                return ack
             } catch TransportError.timedOut {
                 if attempt == 3 { break }
                 log.debug("retrying \(packet.command.description, privacy: .public) (\(attempt))")
@@ -192,7 +201,9 @@ final class RFCOMMConnection: NSObject {
     /// Collects all matching pages until the last page, 2 s of silence, or a 10 s deadline.
     func requestMany(_ packet: Packet, isLast: @escaping (Packet) -> Bool) async throws -> [Packet] {
         try await serialized {
-            try await collect(packet, silence: .seconds(2), isLast: isLast)
+            let response = try await collect(packet, silence: .seconds(2), isLast: isLast)
+            guard case .pages(let pages) = response else { preconditionFailure("Expected response pages") }
+            return pages
         }
     }
 
@@ -275,22 +286,34 @@ final class RFCOMMConnection: NSObject {
         pending?.continuation.resume(with: result)
     }
 
-    private func collect(_ packet: Packet, silence: Duration, isLast: ((Packet) -> Bool)? = nil) async throws -> [Packet] {
-        let (stream, continuation) = AsyncThrowingStream<[Packet], Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let pending = Reply(id: UUID(), command: packet.command, continuation: continuation,
-                            silence: silence, isLast: isLast)
+    private func collect(_ packet: Packet, silence: Duration, isLast: ((Packet) -> Bool)? = nil) async throws -> Response {
+        let pending = Reply(command: packet.command, silence: silence, isLast: isLast)
         reply = pending
         do {
             // Register the reply before writing because it may arrive before write completion.
             try await write(packet)
             try Task.checkCancellation()
+            if case .finished(let result) = pending.state { return try result.get() }
             if reply === pending {
-                if isLast != nil { pending.deadlineTask = replyTimer(id: pending.id, after: .seconds(10)) }
+                if isLast != nil { pending.deadlineTask = replyTimer(for: pending, after: .seconds(10)) }
                 resetSilenceTimer(pending)
             }
-            var replies = stream.makeAsyncIterator()
-            guard let packets = try await replies.next() else { throw CancellationError() }
-            return packets
+            let response = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Response, Error>) in
+                    if case .finished(let result) = pending.state {
+                        continuation.resume(with: result)
+                    } else {
+                        pending.state = .waiting(continuation)
+                    }
+                }
+            } onCancel: {
+                Task { @MainActor in
+                    guard self.reply === pending else { return }
+                    self.finishReply(.failure(CancellationError()))
+                }
+            }
+            try Task.checkCancellation()
+            return response
         } catch {
             if reply === pending { finishReply(.failure(error)) }
             throw error
@@ -299,28 +322,29 @@ final class RFCOMMConnection: NSObject {
 
     private func resetSilenceTimer(_ pending: Reply) {
         pending.silenceTask?.cancel()
-        pending.silenceTask = replyTimer(id: pending.id, after: pending.silence)
+        pending.silenceTask = replyTimer(for: pending, after: pending.silence)
     }
 
-    private func replyTimer(id: UUID, after duration: Duration) -> Task<Void, Never> {
+    private func replyTimer(for pending: Reply, after duration: Duration) -> Task<Void, Never> {
         let deadline = ContinuousClock.now.advanced(by: duration)
-        return Task { [weak self] in
-            guard (try? await Task.sleep(until: deadline)) != nil, let self, let reply, reply.id == id else { return }
-            finishReply(reply.packets.isEmpty ? .failure(TransportError.timedOut(reply.command)) : .success(reply.packets))
+        return Task { [weak self, weak pending] in
+            guard (try? await Task.sleep(until: deadline)) != nil, !Task.isCancelled,
+                  let self, let pending, reply === pending else { return }
+            finishReply(pending.packets.isEmpty
+                        ? .failure(TransportError.timedOut(pending.command))
+                        : .success(.pages(pending.packets)))
         }
     }
 
-    private func finishReply(_ result: Result<[Packet], Error>) {
+    private func finishReply(_ result: Result<Response, Error>) {
         guard let pending = reply else { return }
         reply = nil
         pending.silenceTask?.cancel()
         pending.deadlineTask?.cancel()
-        switch result {
-        case .success(let packets):
-            pending.continuation.yield(packets)
-            pending.continuation.finish()
-        case .failure(let error):
-            pending.continuation.finish(throwing: error)
+        let state = pending.state
+        pending.state = .finished(result)
+        if case .waiting(let continuation) = state {
+            continuation.resume(with: result)
         }
     }
 
@@ -331,9 +355,13 @@ final class RFCOMMConnection: NSObject {
         let packet = Packet(command, body.isEmpty ? [] : Array(body))
         log.debug("RX \(packet.description, privacy: .public)")
         if let reply, reply.command == command {
+            guard let isLast = reply.isLast else {
+                finishReply(.success(.single(packet)))
+                return
+            }
             reply.packets.append(packet)
-            if (reply.isLast?(packet) ?? true) || reply.packets.count == 32 {
-                finishReply(.success(reply.packets))
+            if isLast(packet) || reply.packets.count == 32 {
+                finishReply(.success(.pages(reply.packets)))
             } else if self.reply === reply {
                 resetSilenceTimer(reply)
             }
