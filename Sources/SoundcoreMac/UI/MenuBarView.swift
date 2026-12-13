@@ -1,178 +1,285 @@
 import SoundcoreKit
 import SwiftUI
 
-struct MenuBarLabel: View {
-    @Environment(DeviceController.self) private var controller
-    @Environment(\.openWindow) private var openWindow
-    @AppStorage("showBatteryInMenuBar") private var showBattery = true
-
-    var body: some View {
-        let symbol = controller.state?.model.isHeadphones == true ? "headphones" : "earbuds"
-        Group {
-            if let s = controller.state, controller.status == .connected {
-                Image(systemName: symbol)
-                if showBattery { Text("\(s.lowestPercent)%") }
-            } else {
-                Image(systemName: symbol).opacity(0.5)
-            }
-        }
-        // The menu bar label always exists, so it lends `openWindow` to AppKit code.
-        .onAppear { AppDelegate.openMainWindow = { [openWindow] in openWindow(id: "main") } }
-    }
-}
-
 struct MenuBarView: View {
     @Environment(DeviceController.self) private var controller
-    @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            header
+        VStack(alignment: .leading, spacing: 10) {
+            deviceHeader
 
-            if let s = controller.state, let p = controller.profile, controller.status == .connected {
-                HStack {
-                    if let r = s.right {
-                        BatteryChip(battery: s.left, label: "L")
-                        BatteryChip(battery: r, label: "R")
-                    } else {
-                        BatteryChip(battery: s.left, label: "Battery")
-                    }
-                    if let c = s.caseBattery { BatteryChip(battery: c, label: "Case") }
+            if controller.status == .connected, let state = controller.state, let profile = controller.profile {
+                batteryReadout(state)
+
+                if profile.soundModes != nil, controller.menuAmbientMode != nil {
+                    ModeSwitcher(compact: true)
                 }
-                .padding(.vertical, 9)
-                .inset(cornerRadius: 12)
 
-                if p.soundModes != nil { ModeSwitcher(compact: true) }
-
-                VStack(spacing: 10) {
-                    if let presets = p.equalizer?.presets {
-                        HStack {
-                            Label("Equalizer", systemImage: "slider.vertical.3")
-                            Spacer()
-                            Menu(controller.equalizerName(s) ?? "—") {
-                                ForEach(presets) { preset in
-                                    Button {
-                                        controller.selectPreset(preset)
-                                    } label: {
-                                        if s.equalizer?.isCustom == false, s.equalizer?.presetID == preset.id {
-                                            Label(preset.name, systemImage: "checkmark")
-                                        } else {
-                                            Text(preset.name)
-                                        }
-                                    }
-                                }
-                                if p.equalizer?.allowsCustom == true, !controller.customProfiles.profiles.isEmpty {
-                                    Divider()
-                                    ForEach(controller.customProfiles.profiles) { profile in
-                                        Button(profile.name) { controller.setCustomBands(profile.bands) }
-                                    }
-                                }
-                            }
-                            .fixedSize()
-                        }
-                    }
-                    if let spatial = s.spatialAudio {
-                        quickToggle("Spatial Audio", "dot.radiowaves.left.and.right", spatial.isEnabled) { controller.setSpatialAudio(enabled: $0) }
-                    }
-                    if let on = s.flags[.gamingMode] {
-                        quickToggle("Gaming Mode", "gamecontroller", on) { controller.setFlag(.gamingMode, $0) }
-                    }
-                    if let on = s.flags[.ldac] {
-                        quickToggle("LDAC", "hifispeaker", on) { controller.setFlag(.ldac, $0) }
-                    }
+                if let spec = profile.equalizer, let equalizer = state.equalizer {
+                    equalizerControl(spec, equalizer: equalizer, state: state)
                 }
+
+                quickControls(state, profile: profile)
             } else {
-                Button {
-                    controller.connect()
-                } label: {
-                    Label("Connect", systemImage: "antenna.radiowaves.left.and.right").frame(maxWidth: .infinity)
-                }
-                .controlSize(.large)
-                .glassButtonStyle(prominent: true)
+                connectionAction
             }
-
-            if controller.pairedDevices.count > 1 { DeviceSwitcher(compact: true) }
 
             Divider()
-
-            HStack {
-                Button("Open \(Brand.name)") {
-                    openWindow(id: "main")
-                    NSApp.activate(ignoringOtherApps: true)
-                }
-                Spacer()
-                Button {
-                    openSettings()
-                    NSApp.activate(ignoringOtherApps: true)
-                } label: {
-                    Image(systemName: "gearshape")
-                }
-                .help("Settings")
-                Button {
-                    NSApp.terminate(nil)
-                } label: {
-                    Image(systemName: "power")
-                }
-                .help("Quit")
-            }
-            .buttonStyle(.borderless)
+            footer
         }
-        .padding(16)
+        .padding(14)
         .frame(width: 320)
-        .animation(.smooth(duration: 0.3), value: controller.status)
-        .onAppear { controller.reloadPairedDevices() }
-    }
-
-    private var header: some View {
-        let mode = controller.state?.soundModes?.ambient
-        return HStack(spacing: 12) {
-            ZStack {
-                Circle().fill((mode ?? .normal).gradient).frame(width: 38, height: 38)
-                    .shadow(color: (mode?.tint ?? .clear).opacity(0.4), radius: 6, y: 2)
-                Image(systemName: controller.state?.model.isHeadphones == true ? "headphones" : "earbuds")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .contentTransition(.symbolEffect(.replace))
-            }
-            .animation(.smooth, value: mode)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(controller.status == .connected ? controller.deviceName : Brand.name).font(.headline).lineLimit(1)
-                Text(statusLine).font(.caption).foregroundStyle(.secondary)
-                    .contentTransition(.opacity)
-            }
-            Spacer()
+        .task {
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            controller.reloadPairedDevices()
         }
     }
 
-    private func quickToggle(_ title: String, _ symbol: String, _ on: Bool, _ set: @escaping (Bool) -> Void) -> some View {
+    private var deviceHeader: some View {
+        HStack(spacing: 10) {
+            Image(systemName: controller.menuIsHeadphones ? "headphones" : "earbuds")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 34, height: 34)
+                .background(.quaternary, in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(deviceTitle).font(.headline).lineLimit(1)
+                Text(statusLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            if !controller.pairedDevices.isEmpty {
+                PairedDeviceMenu()
+            }
+        }
+    }
+
+    private func batteryReadout(_ state: DeviceState) -> some View {
+        HStack(spacing: 6) {
+            if let right = state.right {
+                BatteryChip(battery: state.left, label: "L")
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(batteryLabel("Left", state.left))
+                BatteryChip(battery: right, label: "R")
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(batteryLabel("Right", right))
+            } else {
+                BatteryChip(battery: state.left, label: "Battery")
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(batteryLabel("Headphones", state.left))
+            }
+            if let battery = state.caseBattery {
+                BatteryChip(battery: battery, label: "Case")
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(batteryLabel("Case", battery))
+            }
+        }
+        .padding(.vertical, 8)
+        .inset(cornerRadius: 10)
+    }
+
+    private func batteryLabel(_ title: String, _ battery: Battery) -> String {
+        "\(title) battery, \(battery.percent) percent\(battery.isCharging ? ", charging" : "")"
+    }
+
+    private func equalizerControl(_ spec: EqualizerSpec, equalizer: EqualizerState, state: DeviceState) -> some View {
+        let locked = spec.requiresBothEarbuds && state.tws?.isConnected == false
+        let address = controller.endpoint?.address
+        let savedProfiles = spec.allowsCustom ? controller.customProfiles.profiles : []
+        let selectedProfile = equalizer.isCustom ? savedProfiles.first { equalizer.visibleEquals($0.bands) } : nil
+        let title = controller.equalizerName(state) ?? "Equalizer"
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Label("Equalizer", systemImage: "slider.vertical.3")
+                Spacer(minLength: 8)
+                Menu {
+                    if !savedProfiles.isEmpty {
+                        Section("Saved Custom EQs") {
+                            ForEach(savedProfiles) { profile in
+                                Button {
+                                    guard editableEqualizer(at: address)?.allowsCustom == true,
+                                          let saved = controller.customProfiles.profiles.first(where: { $0.id == profile.id })
+                                    else { return }
+                                    controller.setCustomBands(saved.bands)
+                                } label: {
+                                    eqOption(profile.name, selected: selectedProfile?.id == profile.id)
+                                }
+                            }
+                        }
+                    }
+                    Section("Presets") {
+                        ForEach(spec.presets) { preset in
+                            Button {
+                                guard let currentPreset = editableEqualizer(at: address)?.presets.first(where: { $0.id == preset.id })
+                                else { return }
+                                controller.selectPreset(currentPreset)
+                            } label: {
+                                eqOption(preset.name, selected: !equalizer.isCustom && equalizer.presetID == preset.id)
+                            }
+                        }
+                    }
+                } label: {
+                    Text(title)
+                        .lineLimit(1)
+                        .frame(maxWidth: 140, alignment: .trailing)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel("Equalizer")
+                .accessibilityValue(title)
+                .disabled(locked)
+            }
+            if locked {
+                Text("Put both earbuds in to change the equalizer.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if state.spatialAudio?.isEnabled == true {
+                Text("Changing the equalizer turns off Spatial Audio.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .inset(cornerRadius: 10)
+    }
+
+    private func editableEqualizer(at address: String?) -> EqualizerSpec? {
+        guard controller.status == .connected, controller.endpoint?.address == address,
+              let state = controller.state, state.equalizer != nil, let spec = controller.profile?.equalizer,
+              !spec.requiresBothEarbuds || state.tws?.isConnected != false else { return nil }
+        return spec
+    }
+
+    @ViewBuilder
+    private func eqOption(_ title: String, selected: Bool) -> some View {
+        if selected {
+            Label(title, systemImage: "checkmark")
+        } else {
+            Text(title)
+        }
+    }
+
+    @ViewBuilder
+    private func quickControls(_ state: DeviceState, profile: DeviceProfile) -> some View {
+        let hasSpatial = state.spatialAudio != nil && state.equalizer != nil && profile.equalizer != nil
+        let flags: [DeviceFlag] = [.gamingMode, .ldac].filter {
+            state.flagValues[$0] != nil && profile.flagCommands[$0] != nil
+        }
+        if hasSpatial || !flags.isEmpty {
+            VStack(spacing: 6) {
+                if hasSpatial, let spatial = state.spatialAudio {
+                    quickToggle("Spatial Audio", "dot.radiowaves.left.and.right", spatial.isEnabled) {
+                        controller.setSpatialAudio(enabled: $0)
+                    }
+                }
+                ForEach(flags) { flag in
+                    if let enabled = state.flagValues[flag] {
+                        quickToggle(flag.title, flag.symbol, enabled) { controller.setFlag(flag, $0) }
+                            .help(flag.detail ?? flag.title)
+                    }
+                }
+            }
+            .padding(10)
+            .inset(cornerRadius: 10)
+        }
+    }
+
+    private func quickToggle(_ title: String, _ symbol: String, _ enabled: Bool, _ set: @escaping @MainActor @Sendable (Bool) -> Void) -> some View {
         HStack {
             Label(title, systemImage: symbol)
+                .accessibilityHidden(true)
             Spacer()
-            Toggle(title, isOn: Binding(get: { on }, set: set))
-                .toggleStyle(.switch).controlSize(.small).labelsHidden()
+            Toggle(title, isOn: Binding(get: { enabled }, set: set))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+        }
+        .font(.callout)
+        .frame(minHeight: 22)
+    }
+
+    @ViewBuilder
+    private var connectionAction: some View {
+        switch controller.status {
+        case .connecting:
+            ProgressView()
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, minHeight: 24)
+                .accessibilityLabel("Connecting")
+        case .bluetoothOff, .noDevice:
+            Button("Bluetooth Settings…", action: openBluetoothSettings)
+                .frame(maxWidth: .infinity)
+        default:
+            Button {
+                controller.connect()
+            } label: {
+                Label("Connect", systemImage: "antenna.radiowaves.left.and.right")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 10) {
+            Button("Open \(Brand.name)") {
+                AppDelegate.shared.closePopover()
+                AppDelegate.shared.showMainWindow()
+            }
+            Spacer()
+            Button {
+                AppDelegate.shared.closePopover()
+                AppDelegate.shared.showSettingsWindow()
+            } label: {
+                Image(systemName: "gearshape").frame(width: 22, height: 22)
+            }
+            .accessibilityLabel("Settings")
+            .help("Settings")
+            Button {
+                NSApp.terminate(nil)
+            } label: {
+                Image(systemName: "power").frame(width: 22, height: 22)
+            }
+            .accessibilityLabel("Quit")
+            .help("Quit")
+        }
+        .font(.callout)
+        .buttonStyle(.borderless)
+    }
+
+    private var deviceTitle: String {
+        switch controller.status {
+        case .connected: controller.deviceName
+        case .connecting(let name), .unsupported(let name): name
+        default: Brand.name
         }
     }
 
     private var statusLine: String {
         switch controller.status {
-        case .connected: return controller.state?.soundModes?.ambient.title ?? controller.state?.model.displayName ?? "Connected"
-        case .connecting: return "Connecting…"
-        case .bluetoothOff: return "Bluetooth is off"
-        case .unsupported: return "Unsupported model"
-        case .failed: return "Connection failed"
-        default: return "Not connected"
+        case .connected: "Connected"
+        case .connecting: "Connecting…"
+        case .bluetoothOff: "Bluetooth is off"
+        case .noDevice: "Not connected"
+        case .unsupported: "Unsupported model"
+        case .failed: "Connection failed"
+        case .idle: "Not connected"
         }
     }
 }
 
 struct AppSettingsView: View {
     @Environment(DeviceController.self) private var controller
-    @AppStorage("showBatteryInMenuBar") private var showBattery = true
-    @AppStorage("showInDock") private var showInDock = true
+    @AppStorage(AppDelegate.showBatteryInMenuBarKey) private var showBattery = true
+    @AppStorage(AppDelegate.showInDockKey) private var showInDock = true
     @AppStorage(AppAppearance.storageKey) private var appearance: AppAppearance = .system
     @ViewState private var launchAtLogin = LaunchAtLogin.isEnabled
-    @ViewState private var notifications = true
+    @AppStorage(BatteryMonitor.enabledKey) private var notifications = true
+    @AppStorage(BatteryMonitor.thresholdKey) private var threshold = 20
     @ViewState private var loginError: String?
 
     var body: some View {
@@ -182,31 +289,34 @@ struct AppSettingsView: View {
                     ForEach(AppAppearance.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                .onChange(of: appearance) { _, new in withAnimation(.smooth) { new.apply() } }
-            } footer: {
-                Text("System follows the macOS light or dark setting.")
+                .onChange(of: appearance) { _, value in AppDelegate.shared.applyAppearance(value) }
             }
-            Section {
-                Toggle("Open at Login", isOn: $launchAtLogin)
-                    .onChange(of: launchAtLogin) { _, on in
-                        do {
-                            try LaunchAtLogin.set(on)
-                            loginError = nil
-                        } catch {
-                            loginError = error.localizedDescription
-                            launchAtLogin = LaunchAtLogin.isEnabled
-                        }
-                    }
-                if let loginError { Text(loginError).font(.caption).foregroundStyle(.red) }
+            Section("Startup and Visibility") {
+                Toggle("Open at Login", isOn: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))
+                if let loginError {
+                    Label(loginError, systemImage: "exclamationmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
                 Toggle("Show in Dock", isOn: $showInDock)
-                    .onChange(of: showInDock) { _, on in AppDelegate.applyActivationPolicy(showInDock: on) }
+                    .onChange(of: showInDock) { _, on in AppDelegate.shared.applyActivationPolicy(showInDock: on) }
                 Toggle("Show Battery Level in Menu Bar", isOn: $showBattery)
+                    .onChange(of: showBattery) { _, on in AppDelegate.shared.setShowBatteryInMenuBar(on) }
             }
             Section {
                 Toggle("Low Battery Notifications", isOn: $notifications)
-                    .onChange(of: notifications) { _, on in controller.batteryMonitor.isEnabled = on }
+                    .onChange(of: notifications) { _, on in
+                        if on { controller.checkBattery() }
+                    }
+                Picker("Notify at", selection: $threshold) {
+                    ForEach(BatteryMonitor.thresholds, id: \.self) { level in
+                        Text("\(level)%").tag(level)
+                    }
+                }
+                .disabled(!notifications)
+                .onChange(of: threshold) { _, _ in controller.checkBattery() }
             } footer: {
-                Text("Notifies you once when a battery drops to 20%.")
+                Text("Alerts appear on this Mac when a battery reaches the selected level or lower.")
             }
             Section("Keyboard Shortcuts") {
                 LabeledContent("Noise Cancelling", value: "⌘1")
@@ -216,7 +326,7 @@ struct AppSettingsView: View {
                 LabeledContent("Refresh", value: "⌘R")
             }
             Section {
-                Text("Add the \(Brand.name) widget from the desktop: right-click the wallpaper → Edit Widgets.")
+                Text("To add the \(Brand.name) widget, right-click the desktop and choose Edit Widgets.")
                     .font(.callout).foregroundStyle(.secondary)
             } header: {
                 Text("Widgets")
@@ -225,10 +335,9 @@ struct AppSettingsView: View {
                 HStack(alignment: .top, spacing: 12) {
                     Text(Brand.kanji)
                         .font(.custom("Hiragino Mincho ProN", size: 18).weight(.semibold))
-                        .foregroundStyle(Color(red: 0.78, green: 0.06, blue: 0.18))
-                        .padding(6)
-                        .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color(red: 0.78, green: 0.06, blue: 0.18), lineWidth: 1.5))
-                        .rotationEffect(.degrees(-6))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 44, height: 44)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
                         .accessibilityLabel("Kyōmei, resonance")
                     VStack(alignment: .leading, spacing: 3) {
                         Text("\(Brand.name) \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
@@ -249,8 +358,21 @@ struct AppSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 440)
-        .fixedSize(horizontal: false, vertical: true)
-        .onAppear { notifications = controller.batteryMonitor.isEnabled }
+        .defaultScrollAnchor(.top)
+        .toggleStyle(.switch)
+        .frame(width: 440, height: 560)
+        .onAppear {
+            launchAtLogin = LaunchAtLogin.isEnabled
+        }
+    }
+
+    private func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            try LaunchAtLogin.set(enabled)
+            loginError = nil
+        } catch {
+            loginError = error.localizedDescription
+        }
+        launchAtLogin = LaunchAtLogin.isEnabled
     }
 }

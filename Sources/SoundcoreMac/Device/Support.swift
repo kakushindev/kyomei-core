@@ -15,13 +15,20 @@ final class CustomEqualizerStore {
         var bands: [Int16]
     }
 
-    private(set) var profiles: [Profile] = []
     private let key = "customEqualizerProfiles"
 
-    init() {
-        if let data = UserDefaults.standard.data(forKey: key),
-           let decoded = try? JSONDecoder().decode([Profile].self, from: data) {
-            profiles = decoded
+    @ObservationIgnored private lazy var storedProfiles: [Profile] = {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return [] }
+        return (try? JSONDecoder().decode([Profile].self, from: data)) ?? []
+    }()
+
+    private(set) var profiles: [Profile] {
+        get {
+            access(keyPath: \.profiles)
+            return storedProfiles
+        }
+        set {
+            withMutation(keyPath: \.profiles) { storedProfiles = newValue }
         }
     }
 
@@ -48,28 +55,34 @@ final class CustomEqualizerStore {
     }
 }
 
-/// Posts a notification once when a bud drops to 20 % while not charging.
+/// A charging cycle or a reading above the threshold rearms each earbud.
 @MainActor
 final class BatteryMonitor {
     private var warned: Set<String> = []
     private var authorized = false
-
-    var isEnabled: Bool {
-        get { UserDefaults.standard.object(forKey: "lowBatteryNotifications") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "lowBatteryNotifications") }
+    static let thresholds = [10, 20, 30, 40, 50]
+    static let thresholdKey = "lowBatteryThreshold"
+    var threshold: Int {
+        let value = UserDefaults.standard.integer(forKey: Self.thresholdKey)
+        return Self.thresholds.contains(value) ? value : 20
     }
 
-    func update(state: DeviceState, deviceName: String) {
+    static let enabledKey = "lowBatteryNotifications"
+    private var isEnabled: Bool { UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true }
+
+    func update(state: DeviceState, deviceName: String, deviceKey: String = "") {
+        let threshold = self.threshold
+        if warned.isEmpty, state.left.percent > threshold, (state.right?.percent ?? 100) > threshold { return }
         if let right = state.right {
-            check("left", state.left, deviceName: deviceName, part: "Left earbud")
-            check("right", right, deviceName: deviceName, part: "Right earbud")
+            check("\(deviceKey):left", state.left, threshold: threshold, deviceName: deviceName, part: "Left earbud")
+            check("\(deviceKey):right", right, threshold: threshold, deviceName: deviceName, part: "Right earbud")
         } else {
-            check("main", state.left, deviceName: deviceName, part: "Battery")
+            check("\(deviceKey):main", state.left, threshold: threshold, deviceName: deviceName, part: "Battery")
         }
     }
 
-    private func check(_ key: String, _ battery: Battery, deviceName: String, part: String) {
-        if battery.isCharging || battery.percent > 20 {
+    private func check(_ key: String, _ battery: Battery, threshold: Int, deviceName: String, part: String) {
+        if battery.isCharging || battery.percent > threshold {
             warned.remove(key)
             return
         }
@@ -95,8 +108,11 @@ final class BatteryMonitor {
 /// seconds so slider drags do not burn the reload budget.
 @MainActor
 final class WidgetBridge {
+    private static let io = DispatchQueue(label: "dev.kakushin.kyomei.widget-io", qos: .utility)
     private var last: WidgetSnapshot?
-    private var reloadTask: Task<Void, Never>?
+    private var saving: WidgetSnapshot?
+    private var pending: WidgetSnapshot?
+    private var debounceTask: Task<Void, Never>?
 
     func publish(state: DeviceState?, profile: DeviceProfile?, name: String, equalizerName: String?) {
         func level(_ b: Battery?) -> WidgetSnapshot.Level? { b.map { .init(percent: $0.percent, isCharging: $0.isCharging) } }
@@ -104,24 +120,69 @@ final class WidgetBridge {
             deviceName: name, isConnected: state != nil, isHeadphones: state?.model.isHeadphones ?? false,
             left: level(state?.left), right: level(state?.right), caseLevel: level(state?.caseBattery),
             ambientMode: state?.soundModes?.ambient.rawValue,
-            availableModes: profile?.soundModes?.ambientModes.map(\.rawValue) ?? [],
-            equalizerName: equalizerName, updated: .now)
-        if state == nil, let last {
+            availableModes: profile?.soundModes?.ambientModeRawValues ?? [],
+            equalizerName: equalizerName, updated: .distantPast)
+        if state == nil, let previous = pending ?? saving ?? last {
             // Keep the last known levels so the widget can show them greyed out.
-            snapshot = WidgetSnapshot(deviceName: last.deviceName, isConnected: false, isHeadphones: last.isHeadphones,
-                                      left: last.left, right: last.right, caseLevel: last.caseLevel, ambientMode: nil,
-                                      availableModes: [], equalizerName: last.equalizerName, updated: .now)
+            snapshot = WidgetSnapshot(deviceName: previous.deviceName, isConnected: false, isHeadphones: previous.isHeadphones,
+                                      left: previous.left, right: previous.right, caseLevel: previous.caseLevel, ambientMode: nil,
+                                      availableModes: [], equalizerName: previous.equalizerName, updated: .distantPast)
         }
-        var comparable = snapshot
-        comparable.updated = last?.updated ?? snapshot.updated
-        guard comparable != last else { return }
-        last = snapshot
-        try? snapshot.save()
-        reloadTask?.cancel()
-        reloadTask = Task {
-            try? await Task.sleep(for: .seconds(1.5))
-            guard !Task.isCancelled else { return }
-            WidgetCenter.shared.reloadAllTimelines()
+        if let pending, snapshot.contentEquals(pending) { return }
+
+        debounceTask?.cancel()
+        debounceTask = nil
+        pending = nil
+        if let current = saving ?? last, snapshot.contentEquals(current) { return }
+
+        pending = snapshot
+        debounceTask = Task { [weak self] in
+            guard (try? await Task.sleep(for: .seconds(1.5))) != nil, let self else { return }
+            debounceTask = nil
+            await savePending()
+        }
+    }
+
+    private func savePending() async {
+        guard saving == nil else { return }
+        while debounceTask == nil, let snapshot = pending {
+            pending = nil
+            if let last, snapshot.contentEquals(last) { continue }
+            saving = snapshot
+            let committed: WidgetSnapshot? = await withCheckedContinuation { continuation in
+                Self.io.async {
+                    var snapshot = snapshot
+                    snapshot.updated = .now
+                    do {
+                        try snapshot.save()
+                        continuation.resume(returning: snapshot)
+                    } catch {
+                        continuation.resume(returning: nil)
+                    }
+                }
+            }
+            saving = nil
+            if let committed {
+                last = committed
+                WidgetCenter.shared.reloadTimelines(ofKind: "SoundcoreBattery")
+            }
+        }
+    }
+
+    /// Drains any pending debounced snapshot synchronously before app termination.
+    func flushSync() {
+        debounceTask?.cancel()
+        debounceTask = nil
+        let snapshot = pending
+        pending = nil
+        Self.io.sync {
+            guard var snapshot else { return }
+            snapshot.updated = .now
+            try? snapshot.save()
+        }
+        if let snapshot {
+            last = snapshot
+            WidgetCenter.shared.reloadTimelines(ofKind: "SoundcoreBattery")
         }
     }
 }

@@ -1,75 +1,34 @@
+import AppKit
 import SoundcoreKit
 import SwiftUI
 
 struct EqualizerView: View {
     @Environment(DeviceController.self) private var controller
-    @ViewState private var bands: [Int16] = Array(repeating: 0, count: 8)
-    @ViewState private var isEditing = false
-    @ViewState private var showingSave = false
-    @ViewState private var profileName = ""
-
-    private let columns = [GridItem(.adaptive(minimum: 136), spacing: 8)]
 
     var body: some View {
-        if let s = controller.state, let eq = s.equalizer, let spec = controller.profile?.equalizer {
-            let locked = spec.requiresBothEarbuds && s.tws?.isConnected == false
+        if let state = controller.state, let eq = state.equalizer, let spec = controller.profile?.equalizer {
+            let locked = spec.requiresBothEarbuds && state.tws?.isConnected == false
             let editable = spec.allowsCustom && !locked
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    VStack(spacing: 14) {
-                        HStack(alignment: .top) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(controller.equalizerName(s) ?? "Equalizer").font(.title3.weight(.semibold))
-                                    .contentTransition(.opacity)
-                                Text(hint(s, spec, locked: locked)).font(.callout).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if spec.allowsCustom {
-                                Button("Reset") { commit(Array(repeating: 0, count: 8)) }
-                                    .disabled(!editable || (bands.allSatisfy { $0 == 0 } && eq.isCustom))
-                                Button("Save…") {
-                                    profileName = ""
-                                    showingSave = true
-                                }
-                                .disabled(!editable)
-                            }
-                        }
-                        ZStack {
-                            // Inset so the curve's points sit on the slider knobs.
-                            GeometryReader { geo in
-                                EqualizerCurve(tenths: bands)
-                                    .padding(.horizontal, geo.size.width / 16)
-                                    .padding(.vertical, 28)
-                            }
-                            .allowsHitTesting(false)
-                            HStack(spacing: 0) {
-                                ForEach(0..<8, id: \.self) { i in
-                                    BandSlider(
-                                        tenths: Binding(get: { bands[i] }, set: { v in
-                                            isEditing = true
-                                            bands[i] = v
-                                            controller.setCustomBands(bands)
-                                        }),
-                                        frequency: equalizerFrequencies[i],
-                                        isEnabled: editable,
-                                        onCommit: { isEditing = false })
-                                    .frame(maxWidth: .infinity)
-                                }
-                            }
-                        }
-                        .frame(height: 240)
-                    }
-                    .padding(18)
-                    .glassPanel(cornerRadius: 24)
+                    EqualizerEditorCard(
+                        equalizer: eq,
+                        title: controller.equalizerName(state) ?? "Equalizer",
+                        hint: hint(state, spec, locked: locked),
+                        allowsCustom: spec.allowsCustom,
+                        editable: editable,
+                        deviceAddress: controller.endpoint?.address
+                    )
+                    .id(controller.endpoint?.address)
 
                     if spec.allowsCustom, !controller.customProfiles.profiles.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("My Profiles").font(.headline)
-                            LazyVGrid(columns: columns, spacing: 8) {
+                            Text("My Profiles").font(.headline).accessibilityAddTraits(.isHeader)
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
                                 ForEach(controller.customProfiles.profiles) { profile in
                                     PresetChip(title: profile.name, tenths: profile.bands,
-                                               isSelected: eq.isCustom && eq.visible == profile.bands) {
-                                        commit(profile.bands)
+                                               isSelected: eq.isCustom && eq.visibleEquals(profile.bands)) {
+                                        withAnimation(.smooth) { controller.setCustomBands(profile.bands) }
                                     }
                                     .disabled(!editable)
                                     .contextMenu {
@@ -80,60 +39,309 @@ struct EqualizerView: View {
                         }
                     }
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Presets").font(.headline)
-                        LazyVGrid(columns: columns, spacing: 8) {
-                            ForEach(spec.presets) { preset in
-                                PresetChip(title: preset.name, tenths: Array(preset.bands.prefix(8)),
-                                           isSelected: !eq.isCustom && eq.presetID == preset.id) {
-                                    controller.selectPreset(preset)
-                                }
-                                .disabled(locked)
-                            }
-                        }
-                    }
+                    EqualizerPresetsGrid(
+                        model: state.model,
+                        presets: spec.presets,
+                        selectedPresetID: eq.isCustom ? nil : eq.presetID,
+                        locked: locked,
+                        onSelect: controller.selectPreset
+                    )
+                    .equatable()
                 }
                 .padding(20)
                 .frame(maxWidth: 840)
                 .frame(maxWidth: .infinity)
             }
-            .onAppear { bands = eq.visible }
-            .onChange(of: eq.visible) { _, new in
-                if !isEditing { withAnimation(.smooth) { bands = new } }
-            }
-            .sheet(isPresented: $showingSave) {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("Save Custom EQ").font(.headline)
-                    TextField("Profile name", text: $profileName).frame(width: 260)
-                        .onSubmit(saveProfile)
-                    HStack {
-                        Spacer()
-                        Button("Cancel", role: .cancel) { showingSave = false }
-                        Button("Save", action: saveProfile)
-                            .keyboardShortcut(.defaultAction)
-                            .disabled(profileName.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                }
-                .padding(20)
-            }
         }
     }
 
-    private func hint(_ s: DeviceState, _ spec: EqualizerSpec, locked: Bool) -> String {
+    private func hint(_ state: DeviceState, _ spec: EqualizerSpec, locked: Bool) -> String {
         if locked { return "Put both earbuds in to change the equalizer." }
         if !spec.allowsCustom { return "This model only supports the built-in presets." }
-        if s.spatialAudio?.isEnabled == true { return "Spatial audio is on. Changing the EQ turns it off." }
+        if state.spatialAudio?.isEnabled == true { return "Spatial audio is on. Changing the EQ turns it off." }
         return "Drag a band to shape your sound. Double-click a band to reset it."
+    }
+}
+
+private struct EqualizerEditorCard: View {
+    @Environment(DeviceController.self) private var controller
+    let equalizer: EqualizerState
+    let title: String
+    let hint: String
+    let allowsCustom: Bool
+    let editable: Bool
+    let deviceAddress: String?
+
+    @ViewState private var bands: [Int16] = Array(repeating: 0, count: equalizerFrequencies.count)
+    @ViewState private var isEditing = false
+    @ViewState private var showingSave = false
+    @ViewState private var profileName = ""
+    @ViewState private var showingImport = false
+    @ViewState private var graphicEQText = ""
+    @ViewState private var copied = false
+    @ViewState private var showingCopyError = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.title2.weight(.semibold))
+                        .contentTransition(.opacity)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(hint).font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                if allowsCustom {
+                    Button("Reset") {
+                        apply(Array(repeating: 0, count: equalizerFrequencies.count))
+                    }
+                    .disabled(!editable || (bands.allSatisfy { $0 == 0 } && equalizer.isCustom))
+                    Button("Save…") {
+                        profileName = ""
+                        showingSave = true
+                    }
+                    .disabled(!editable)
+                }
+            }
+            HStack(spacing: 4) {
+                VStack(alignment: .trailing) {
+                    Text("+6")
+                    Spacer()
+                    Text("0")
+                    Spacer()
+                    Text("−6")
+                }
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 23)
+                .accessibilityHidden(true)
+
+                ZStack {
+                    GeometryReader { geometry in
+                        EqualizerCurve(
+                            tenths: bands,
+                            range: Double(customGainRange.lowerBound)...Double(customGainRange.upperBound),
+                            tint: .accentColor.opacity(0.75)
+                        )
+                        .padding(.horizontal, geometry.size.width / CGFloat(2 * equalizerFrequencies.count))
+                        .padding(.vertical, 28)
+                    }
+                    .allowsHitTesting(false)
+                    HStack(spacing: 0) {
+                        ForEach(equalizerFrequencies.indices, id: \.self) { index in
+                            BandSlider(
+                                tenths: Binding(get: { bands[index] }, set: { value in
+                                    isEditing = true
+                                    bands[index] = value
+                                    controller.setCustomBands(bands)
+                                }),
+                                frequency: equalizerFrequencies[index],
+                                range: customGainRange,
+                                isEnabled: editable,
+                                onCommit: { isEditing = false }
+                            )
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+            }
+            .frame(height: 216)
+            .padding(12)
+            .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
+
+            HStack(spacing: 8) {
+                Button(action: copyGraphicEQ) {
+                    Label("Copy GraphicEQ", systemImage: "doc.on.doc")
+                }
+                if allowsCustom {
+                    Button {
+                        graphicEQText = NSPasteboard.general.string(forType: .string) ?? ""
+                        showingImport = true
+                    } label: {
+                        Label("Paste GraphicEQ…", systemImage: "clipboard")
+                    }
+                    .disabled(!editable)
+                }
+                if copied {
+                    Label("Copied", systemImage: "checkmark")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(18)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 16))
+        .onChange(of: equalizer.visible, initial: true) { old, new in
+            guard !isEditing else { return }
+            let visible = new.prefix(equalizerFrequencies.count)
+            withAnimation(old == new ? nil : .smooth) {
+                bands = visible + Array(repeating: 0, count: equalizerFrequencies.count - visible.count)
+            }
+        }
+        .onChange(of: bands) { copied = false }
+        .alert("Couldn’t copy GraphicEQ", isPresented: $showingCopyError) {
+            Button("OK", role: .cancel) {}
+        }
+        .sheet(isPresented: $showingImport) {
+            GraphicEQImportSheet(text: $graphicEQText, canApply: canApplyImport) { gains in
+                guard canApplyImport else { return }
+                apply(gains)
+                showingImport = false
+            }
+        }
+        .sheet(isPresented: $showingSave) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Save Custom EQ").font(.headline)
+                TextField("Profile name", text: $profileName).frame(width: 260)
+                    .onSubmit(saveProfile)
+                HStack {
+                    Spacer()
+                    Button("Cancel", role: .cancel) { showingSave = false }
+                    Button("Save", action: saveProfile)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(profileName.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .padding(20)
+        }
+    }
+
+    private var canApplyImport: Bool {
+        guard controller.status == .connected,
+              controller.endpoint?.address == deviceAddress,
+              let state = controller.state, state.equalizer != nil,
+              let spec = controller.profile?.equalizer, spec.allowsCustom else { return false }
+        return !spec.requiresBothEarbuds || state.tws?.isConnected != false
+    }
+
+    private func apply(_ gains: [Int16]) {
+        isEditing = false
+        withAnimation(.smooth) { bands = gains }
+        controller.setCustomBands(gains)
+    }
+
+    private func copyGraphicEQ() {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        copied = pasteboard.setString(GraphicEQ.encode(bands), forType: .string)
+        showingCopyError = !copied
     }
 
     private func saveProfile() {
         controller.customProfiles.save(name: profileName, bands: bands)
         showingSave = false
     }
+}
 
-    private func commit(_ values: [Int16]) {
-        withAnimation(.smooth) { bands = values }
-        controller.setCustomBands(values)
+private struct GraphicEQImportSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var text: String
+    let canApply: Bool
+    let onApply: ([Int16]) -> Void
+
+    var body: some View {
+        let preview = Result { try GraphicEQ(text) }
+
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Paste GraphicEQ").font(.title3.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            Text("Paste an AutoEq or Equalizer APO GraphicEQ line to preview its eight Soundcore bands.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            TextEditor(text: $text)
+                .font(.system(.callout, design: .monospaced))
+                .scrollContentBackground(.hidden)
+                .padding(6)
+                .frame(height: 105)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary) }
+                .accessibilityLabel("GraphicEQ text")
+
+            switch preview {
+            case .success(let curve):
+                VStack(spacing: 10) {
+                    EqualizerCurve(tenths: curve.gains, tint: .accentColor.opacity(0.75))
+                        .padding(.horizontal, 26)
+                        .frame(height: 48)
+                    HStack(spacing: 0) {
+                        ForEach(equalizerFrequencies.indices, id: \.self) { index in
+                            let frequency = equalizerFrequencies[index]
+                            let gain = formatDecibels(curve.gains[index])
+                            VStack(spacing: 3) {
+                                Text(gain).font(.callout.monospacedDigit())
+                                Text(formatFrequency(frequency)).font(.caption).foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("\(frequency) hertz")
+                            .accessibilityValue("\(gain) decibels")
+                        }
+                    }
+                }
+                .padding(8)
+                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+
+                if curve.clipped {
+                    Label("Some gains were limited to ±6 dB.", systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            case .failure(let error):
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Label(error.localizedDescription, systemImage: "exclamationmark.circle")
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if !canApply {
+                Label("The connected device’s equalizer is unavailable.", systemImage: "lock")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                Button("Apply") {
+                    if case .success(let curve) = preview { onApply(curve.gains) }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!canApply || (try? preview.get()) == nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
+    }
+}
+
+private struct EqualizerPresetsGrid: View, Equatable {
+    let model: DeviceModel
+    let presets: [EqualizerPreset]
+    let selectedPresetID: UInt16?
+    let locked: Bool
+    let onSelect: (EqualizerPreset) -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.selectedPresetID == rhs.selectedPresetID && lhs.locked == rhs.locked && lhs.model == rhs.model
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Presets").font(.headline).accessibilityAddTraits(.isHeader)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
+                ForEach(presets) { preset in
+                    PresetChip(title: preset.name, tenths: preset.visibleBands, isSelected: selectedPresetID == preset.id) {
+                        onSelect(preset)
+                    }
+                    .disabled(locked)
+                }
+            }
+        }
     }
 }
 
@@ -147,8 +355,18 @@ private struct PresetChip: View {
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 6) {
-                EqualizerCurve(tenths: tenths, showGrid: false)
-                    .frame(height: 22)
+                HStack(alignment: .top, spacing: 8) {
+                    EqualizerSparkline(tenths: tenths)
+                        .stroke(isSelected ? Color.accentColor : .secondary,
+                                style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                        .frame(height: 20)
+                    if isSelected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                .accessibilityHidden(true)
                 Text(title)
                     .font(.callout.weight(isSelected ? .semibold : .regular))
                     .lineLimit(1)
@@ -156,16 +374,15 @@ private struct PresetChip: View {
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(isSelected ? AnyShapeStyle(Color.accentColor.opacity(0.18))
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(isSelected ? AnyShapeStyle(Color.accentColor.opacity(0.12))
                           : AnyShapeStyle(.quaternary.opacity(hovering ? 0.8 : 0.45)))
             }
             .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(isSelected ? Color.accentColor.opacity(0.65) : .clear)
             }
-            .scaleEffect(hovering ? 1.02 : 1)
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
         .onHover { h in withAnimation(.snappy(duration: 0.18)) { hovering = h } }

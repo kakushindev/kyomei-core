@@ -28,23 +28,64 @@ struct PairedDevice: Identifiable, Equatable {
 @MainActor
 enum DeviceDiscovery {
     private static let vendorPrefix: [UInt8] = [0x0C, 0xF1, 0x2D, 0x31, 0xFA, 0xC3, 0x45, 0x53, 0xBD, 0x80, 0xD6, 0x83, 0x2E]
+    private static let hexDigits = Array("0123456789abcdef".utf8)
 
     static func pairedDevices() -> [PairedDevice] {
         let paired = (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice]) ?? []
         return paired.compactMap { device in
             let endpoint = endpoint(fromCachedRecordsOf: device)
             let name = device.name ?? ""
-            guard endpoint != nil || name.localizedCaseInsensitiveContains("soundcore") else { return nil }
+            guard endpoint != nil || isSoundcoreName(name) || cachedEndpoint(for: device) != nil else { return nil }
             return PairedDevice(address: device.addressString ?? "", name: name.isEmpty ? "Soundcore" : name,
                                 isConnected: device.isConnected(), endpoint: endpoint)
         }
         .sorted { ($0.isConnected ? 0 : 1, $0.name) < ($1.isConnected ? 0 : 1, $1.name) }
     }
 
-    /// Resolves the vendor channel, refreshing SDP records when the cache has none.
+    static func isSoundcoreCandidate(_ device: IOBluetoothDevice) -> Bool {
+        if let name = device.name, isSoundcoreName(name) { return true }
+        for case let record as IOBluetoothSDPServiceRecord in device.services ?? [] {
+            if vendorUUID(in: record) != nil { return true }
+        }
+        return cachedEndpoint(for: device) != nil
+    }
+
+    private static func isSoundcoreName(_ name: String) -> Bool {
+        name.localizedCaseInsensitiveContains("soundcore") || DeviceModel.guess(name: name) != nil
+    }
+
+    static func cachedEndpoint(for device: IOBluetoothDevice) -> SoundcoreEndpoint? {
+        ChannelCache.cachedEndpoint(for: device)
+    }
+
+    static func saveCachedEndpoint(_ endpoint: SoundcoreEndpoint) { ChannelCache.save(endpoint) }
+
+    static func invalidateCachedEndpoint(address: String) { ChannelCache.invalidate(address: address) }
+
+    private static func vendorUUID(in record: IOBluetoothSDPServiceRecord) -> IOBluetoothSDPUUID? {
+        func matchingUUID(_ element: IOBluetoothSDPDataElement) -> IOBluetoothSDPUUID? {
+            guard let uuid = element.getUUIDValue(), uuid.length == 16 else { return nil }
+            return withExtendedLifetime(uuid) {
+                let bytes = uuid.bytes.assumingMemoryBound(to: UInt8.self)
+                guard bytes[13] >> 4 == 0x7 else { return nil }
+                for index in vendorPrefix.indices where bytes[index] != vendorPrefix[index] { return nil }
+                return uuid
+            }
+        }
+
+        guard let list = record.getAttributeDataElement(1) else { return nil }
+        guard let elements = list.getValue() as? NSArray else { return matchingUUID(list) }
+        for index in 0..<elements.count {
+            if let element = elements.object(at: index) as? IOBluetoothSDPDataElement,
+               let uuid = matchingUUID(element) { return uuid }
+        }
+        return nil
+    }
+
+    /// Refreshes SDP records and resolves the vendor channel.
     static func endpoint(for device: IOBluetoothDevice) async -> SoundcoreEndpoint? {
-        if let e = endpoint(fromCachedRecordsOf: device) { return e }
         await SDPQuery.run(on: device)
+        guard !Task.isCancelled else { return nil }
         return endpoint(fromCachedRecordsOf: device)
     }
 
@@ -52,27 +93,64 @@ enum DeviceDiscovery {
         for case let record as IOBluetoothSDPServiceRecord in device.services ?? [] {
             var channel: BluetoothRFCOMMChannelID = 0
             guard record.getRFCOMMChannelID(&channel) == kIOReturnSuccess else { continue }
-            for uuid in serviceClassUUIDs(record) where uuid.count == 16 {
-                if Array(uuid.prefix(13)) == vendorPrefix, uuid[13] >> 4 == 0x7 {
-                    let tail = uuid.suffix(3).map { String(format: "%02x", $0) }.joined()
-                    return SoundcoreEndpoint(
-                        address: device.addressString ?? "",
-                        name: device.name ?? "Soundcore",
-                        channelID: channel,
-                        modelCode: String(format: "%x", uuid[13] & 0x0F) + tail)
+            guard let uuid = vendorUUID(in: record) else { continue }
+            let modelCode = withExtendedLifetime(uuid) {
+                let bytes = uuid.bytes.assumingMemoryBound(to: UInt8.self)
+                return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 5) { code in
+                    code[0] = hexDigits[Int(bytes[13] & 0x0F)]
+                    code[1] = hexDigits[Int(bytes[14] >> 4)]
+                    code[2] = hexDigits[Int(bytes[14] & 0x0F)]
+                    code[3] = hexDigits[Int(bytes[15] >> 4)]
+                    code[4] = hexDigits[Int(bytes[15] & 0x0F)]
+                    return String(decoding: code, as: UTF8.self)
                 }
             }
+            return SoundcoreEndpoint(
+                address: device.addressString ?? "",
+                name: device.name ?? "Soundcore",
+                channelID: channel,
+                modelCode: modelCode)
         }
         return nil
     }
+}
 
-    private static func serviceClassUUIDs(_ record: IOBluetoothSDPServiceRecord) -> [[UInt8]] {
-        guard let list = record.getAttributeDataElement(1) else { return [] }
-        let elements = (list.getArrayValue() as? [IOBluetoothSDPDataElement]) ?? [list]
-        return elements.compactMap { element in
-            guard let uuid = element.getUUIDValue()?.getWithLength(16) else { return nil }
-            return Array(UnsafeRawBufferPointer(start: uuid.bytes, count: uuid.length))
+@MainActor
+private enum ChannelCache {
+    private static var entries: [String: (channelID: UInt8, modelCode: String)] = [:]
+    private static var misses: Set<String> = []
+
+    private static func key(for address: String) -> String { "rfcommChannel.\(address)" }
+
+    static func cachedEndpoint(for device: IOBluetoothDevice) -> SoundcoreEndpoint? {
+        guard let address = device.addressString, !address.isEmpty, !misses.contains(address) else { return nil }
+        if entries[address] == nil {
+            guard let entry = UserDefaults.standard.dictionary(forKey: key(for: address)),
+                  let value = entry["channelID"] as? Int, let channel = UInt8(exactly: value), channel != 0,
+                  let model = entry["modelCode"] as? String else {
+                misses.insert(address)
+                return nil
+            }
+            entries[address] = (channel, model)
         }
+        guard let entry = entries[address] else { return nil }
+        return SoundcoreEndpoint(address: address, name: device.name ?? "Soundcore",
+                                 channelID: entry.channelID, modelCode: entry.modelCode)
+    }
+
+    static func save(_ endpoint: SoundcoreEndpoint) {
+        guard !endpoint.address.isEmpty else { return }
+        if let old = entries[endpoint.address], old.channelID == endpoint.channelID, old.modelCode == endpoint.modelCode { return }
+        misses.remove(endpoint.address)
+        entries[endpoint.address] = (endpoint.channelID, endpoint.modelCode)
+        UserDefaults.standard.set(["channelID": Int(endpoint.channelID), "modelCode": endpoint.modelCode],
+                                  forKey: key(for: endpoint.address))
+    }
+
+    static func invalidate(address: String) {
+        entries[address] = nil
+        misses.insert(address)
+        UserDefaults.standard.removeObject(forKey: key(for: address))
     }
 }
 
@@ -80,6 +158,7 @@ enum DeviceDiscovery {
 @MainActor
 private final class SDPQuery: NSObject {
     private var continuation: CheckedContinuation<Void, Never>?
+    private var timeoutTask: Task<Void, Never>?
 
     static func run(on device: IOBluetoothDevice) async {
         let query = SDPQuery()
@@ -89,16 +168,20 @@ private final class SDPQuery: NSObject {
                 query.finish()
                 return
             }
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(8))
+            guard query.continuation != nil else { return }
+            query.timeoutTask = Task {
+                guard (try? await Task.sleep(for: .seconds(8))) != nil else { return }
                 query.finish()
             }
         }
     }
 
     func finish() {
-        continuation?.resume()
+        let pending = continuation
         continuation = nil
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        pending?.resume()
     }
 
     @objc nonisolated func sdpQueryComplete(_ device: IOBluetoothDevice!, status: IOReturn) {
@@ -111,6 +194,7 @@ private final class SDPQuery: NSObject {
 @MainActor
 final class BasebandConnector: NSObject {
     private var continuation: CheckedContinuation<Bool, Never>?
+    private var timeoutTask: Task<Void, Never>?
 
     static func open(_ device: IOBluetoothDevice) async -> Bool {
         let connector = BasebandConnector()
@@ -120,16 +204,20 @@ final class BasebandConnector: NSObject {
                 connector.finish(false)
                 return
             }
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(10))
+            guard connector.continuation != nil else { return }
+            connector.timeoutTask = Task {
+                guard (try? await Task.sleep(for: .seconds(10))) != nil else { return }
                 connector.finish(device.isConnected())
             }
         }
     }
 
     func finish(_ ok: Bool) {
-        continuation?.resume(returning: ok)
+        let pending = continuation
         continuation = nil
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        pending?.resume(returning: ok)
     }
 
     @objc nonisolated func connectionComplete(_ device: IOBluetoothDevice!, status: IOReturn) {

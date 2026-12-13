@@ -1,4 +1,4 @@
-import SoundcoreKit
+import SoundcoreShared
 import SwiftUI
 import WidgetKit
 
@@ -23,8 +23,15 @@ struct SnapshotProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<SnapshotEntry>) -> Void) {
-        let entry = SnapshotEntry(date: .now, snapshot: WidgetSnapshot.load())
-        completion(Timeline(entries: [entry], policy: .after(.now.addingTimeInterval(15 * 60))))
+        let snapshot = WidgetSnapshot.load()
+        let entry = SnapshotEntry(date: .now, snapshot: snapshot)
+        let policy: TimelineReloadPolicy
+        if let snapshot {
+            policy = snapshot.isConnected ? .after(.now.addingTimeInterval(4 * 3600)) : .never
+        } else {
+            policy = .after(.now.addingTimeInterval(30 * 60))
+        }
+        completion(Timeline(entries: [entry], policy: policy))
     }
 }
 
@@ -44,28 +51,39 @@ struct BatteryWidget: Widget {
 private enum Mode: UInt8, CaseIterable {
     case noiseCanceling = 0, transparency = 1, normal = 2
 
-    var title: String { ["Noise Cancelling", "Transparency", "Normal"][Int(rawValue)] }
-    var shortTitle: String { ["ANC", "Aware", "Off"][Int(rawValue)] }
-    var symbol: String { ["waveform.badge.minus", "ear.and.waveform", "speaker.wave.2"][Int(rawValue)] }
-    var tint: Color {
+    var title: String {
         switch self {
-        case .noiseCanceling: Color(red: 0.36, green: 0.40, blue: 0.98)
-        case .transparency: Color(red: 0.10, green: 0.74, blue: 0.70)
-        case .normal: Color(red: 0.55, green: 0.58, blue: 0.66)
+        case .noiseCanceling: "Noise Cancelling"
+        case .transparency: "Transparency"
+        case .normal: "Normal"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .noiseCanceling: "ANC"
+        case .transparency: "Aware"
+        case .normal: "Off"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .noiseCanceling: "waveform.badge.minus"
+        case .transparency: "ear.and.waveform"
+        case .normal: "speaker.wave.2"
         }
     }
 }
 
 /// Follows the system's widget styling: the background is left to macOS (glass on the desktop),
-/// content uses primary/secondary so it picks up vibrancy, and colour is only added when the
-/// widget is rendered in full colour.
+/// content uses primary/secondary so it picks up vibrancy.
 struct WidgetView: View {
     let snapshot: WidgetSnapshot?
     /// Lets previews and render tests pick a size; WidgetKit supplies the family otherwise.
     var previewFamily: WidgetFamily?
     @Environment(\.widgetFamily) private var environmentFamily
     private var family: WidgetFamily { previewFamily ?? environmentFamily }
-    @Environment(\.widgetRenderingMode) private var renderingMode
     @Environment(\.colorScheme) private var colorScheme
 
     /// Opaque grey standing in for translucency. On the desktop macOS turns pixel brightness into
@@ -76,7 +94,6 @@ struct WidgetView: View {
         Color(white: colorScheme == .dark ? strength : 1 - strength)
     }
 
-    private var fullColor: Bool { renderingMode == .fullColor }
     private var mode: Mode? { snapshot?.ambientMode.flatMap(Mode.init(rawValue:)) }
 
     var body: some View {

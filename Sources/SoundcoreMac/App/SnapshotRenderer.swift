@@ -9,8 +9,10 @@ import SwiftUI
 enum SnapshotRenderer {
     static func runIfRequested() -> Bool {
         guard let dir = ProcessInfo.processInfo.environment["SOUNDCORE_SNAPSHOT"] else { return false }
-        let controller = AppDelegate.controller
+        let controller = AppDelegate.shared.controller
         RenderStyle.solidPanels = ProcessInfo.processInfo.environment["SOUNDCORE_SNAPSHOT_SOLID"] == "1"
+        render(MainView().environment(controller), size: CGSize(width: 900, height: 620), dark: false,
+               to: URL(fileURLWithPath: dir).appendingPathComponent("disconnected-light.png"))
         let samples: [(String, DeviceModel, String, String)] = [
             ("r60i", .d1202, "soundcore R60i NC", r60i),
             ("liberty4nc", .a3947, "soundcore Liberty 4 NC", liberty4NC),
@@ -36,6 +38,7 @@ enum SnapshotRenderer {
                 ("menubar", AnyView(MenuBarView()), CGSize(width: 320, height: 420)),
                 ("main", AnyView(MainView()), CGSize(width: 1000, height: 720)),
             ] + (tag == "r60i" ? [
+                ("minimum", AnyView(MainView()), CGSize(width: 760, height: 520)),
                 ("spatial", AnyView(SpatialAudioView()), CGSize(width: 700, height: 420)),
                 ("multipoint", AnyView(ConnectionsView()), CGSize(width: 700, height: 300)),
                 ("settings", AnyView(AppSettingsView()), CGSize(width: 440, height: 600)),
@@ -47,7 +50,7 @@ enum SnapshotRenderer {
                 }
             }
         }
-        exit(0)
+        return true
     }
 
     private static func render<V: View>(_ view: V, size: CGSize, dark: Bool, to url: URL) {
@@ -55,6 +58,12 @@ enum SnapshotRenderer {
             .background(Color(nsColor: .windowBackgroundColor)))
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
                               backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+        }
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = host
         window.orderFrontRegardless()
@@ -65,7 +74,6 @@ enum SnapshotRenderer {
         guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
         host.cacheDisplay(in: host.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
-        window.orderOut(nil)
     }
 
     private static func bytes(_ s: String) -> [UInt8] {
