@@ -35,8 +35,8 @@ struct SoundModesView: View {
     private func noiseCanceling(_ m: SoundModes, _ spec: SoundModeSpec) -> some View {
         let tint = AmbientSoundMode.noiseCanceling.tint
         return VStack(alignment: .leading, spacing: 16) {
-            PanelTitle(title: "Noise Cancelling", symbol: AmbientSoundMode.noiseCanceling.symbol,
-                       trailing: m.ambient == .noiseCanceling ? "Active" : nil)
+            PanelTitle(title: localized("Noise Cancelling"), symbol: AmbientSoundMode.noiseCanceling.symbol,
+                       trailing: m.ambient == .noiseCanceling ? localized("Active") : nil)
 
             if !spec.noiseCancelingModes.isEmpty {
                 OptionTiles(options: spec.noiseCancelingModes, selection: m.noiseCanceling,
@@ -47,21 +47,21 @@ struct SoundModesView: View {
                 switch m.noiseCanceling {
                 case .adaptive:
                     if let style = spec.adaptiveLevel {
-                        row("Current Strength") { readOnlyLevel(m.adaptiveLevel, style) }
+                        row(localized("Current Strength")) { readOnlyLevel(m.adaptiveLevel, style) }
                     }
                     if spec.realTimeAdaptive {
-                        toggle("Real-Time Adaptation", "Continuously adjusts to your environment and fit.", m.realTimeAdaptive) { v in update { $0.realTimeAdaptive = v } }
+                        toggle(localized("Real-Time Adaptation"), localized("Continuously adjusts to your environment and fit."), m.realTimeAdaptive) { v in update { $0.realTimeAdaptive = v } }
                     }
                     if spec.environmentDetection {
-                        toggle("Environment Detection", "Adapts to the noise level around you.", m.environmentDetection) { v in update { $0.environmentDetection = v } }
+                        toggle(localized("Environment Detection"), localized("Adapts to the noise level around you."), m.environmentDetection) { v in update { $0.environmentDetection = v } }
                     }
                     if let range = spec.adaptiveSensitivity {
-                        row("Sensitivity") {
+                        row(localized("Sensitivity")) {
                             LevelPills(range: range, value: min(range.upperBound, max(range.lowerBound, m.adaptiveSensitivity)), tint: tint) { v in update { $0.adaptiveSensitivity = v } }
                         }
                     }
                 case .manual:
-                    if let style = spec.manualLevel { row("Strength") { editableLevel(m.manualLevel, style, tint) { v in update { $0.manualLevel = v } } } }
+                    if let style = spec.manualLevel { row(localized("Strength")) { editableLevel(m.manualLevel, style, tint) { v in update { $0.manualLevel = v } } } }
                 case .multiScene:
                     OptionTiles(options: spec.multiSceneModes, selection: m.multiScene, title: \.title, symbol: \.symbol, tint: tint) { scene in
                         update { $0.multiScene = scene }
@@ -72,7 +72,7 @@ struct SoundModesView: View {
                     }
                 case .custom:
                     if let range = spec.customLevel {
-                        row("Custom Strength") {
+                        row(localized("Custom Strength")) {
                             Slider(value: Binding(get: { Double(min(10, m.customLevel)) }, set: { v in update { $0.customLevel = UInt8(v) } }),
                                    in: Double(range.lowerBound)...Double(range.upperBound), step: 1)
                                 .frame(maxWidth: 240)
@@ -86,7 +86,7 @@ struct SoundModesView: View {
 
             if spec.windNoise {
                 Divider()
-                toggle("Wind Noise Reduction", m.windNoiseDetected ? "Wind detected right now." : nil, m.windNoiseSuppression) { v in
+                toggle(localized("Wind Noise Reduction"), m.windNoiseDetected ? localized("Wind detected right now.") : nil, m.windNoiseSuppression) { v in
                     update { $0.windNoiseSuppression = v }
                 }
             }
@@ -101,17 +101,17 @@ struct SoundModesView: View {
     private func transparency(_ m: SoundModes, _ spec: SoundModeSpec) -> some View {
         let tint = AmbientSoundMode.transparency.tint
         return VStack(alignment: .leading, spacing: 16) {
-            PanelTitle(title: "Transparency", symbol: AmbientSoundMode.transparency.symbol,
-                       trailing: m.ambient == .transparency ? "Active" : nil)
+            PanelTitle(title: localized("Transparency"), symbol: AmbientSoundMode.transparency.symbol,
+                       trailing: m.ambient == .transparency ? localized("Active") : nil)
             if !spec.transparencyModes.isEmpty {
-                Picker("Mode", selection: Binding(get: { m.transparency }, set: { v in update { $0.transparency = v } })) {
+                Picker(localized("Mode"), selection: Binding(get: { m.transparency }, set: { v in update { $0.transparency = v } })) {
                     ForEach(spec.transparencyModes) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
             }
             if let range = spec.manualTransparency, spec.transparencyModes.isEmpty || m.transparency == .manual {
-                row("Level") { LevelPills(range: range, value: m.manualTransparencyLevel, tint: tint) { v in update { $0.manualTransparencyLevel = v } } }
+                row(localized("Level")) { LevelPills(range: range, value: m.manualTransparencyLevel, tint: tint) { v in update { $0.manualTransparencyLevel = v } } }
             }
         }
         .padding(18)
@@ -122,8 +122,8 @@ struct SoundModesView: View {
 
     private func cycleCard(_ cycle: AmbientSoundModeCycle) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            PanelTitle(title: "Touch Cycle", symbol: "arrow.triangle.2.circlepath")
-            Text("Modes the “Switch Sound Mode” touch action steps through.").font(.callout).foregroundStyle(.secondary)
+            PanelTitle(title: localized("Touch Cycle"), symbol: "arrow.triangle.2.circlepath")
+            Text(localized("Modes the “Switch Sound Mode” touch action steps through.")).font(.callout).foregroundStyle(.secondary)
             HStack(spacing: 10) {
                 cycleToggle(.noiseCanceling, cycle.noiseCanceling) { var c = cycle; c.noiseCanceling = $0; return c }
                 cycleToggle(.transparency, cycle.transparency) { var c = cycle; c.transparency = $0; return c }
@@ -163,14 +163,18 @@ struct SoundModesView: View {
         .toggleStyle(.switch)
     }
 
+    private func strengthLabel(_ name: String) -> String {
+        localized.name("strength.\(name)", fallback: name)
+    }
+
     @ViewBuilder
     private func editableLevel(_ value: UInt8, _ style: LevelStyle, _ tint: Color, _ set: @escaping (UInt8) -> Void) -> some View {
         switch style {
         case .numeric(let range):
             LevelPills(range: range, value: min(range.upperBound, max(range.lowerBound, value)), tint: tint, onChange: set)
         case .named(let names):
-            Picker("", selection: Binding(get: { value }, set: set)) {
-                ForEach(names, id: \.0) { Text($0.1).tag($0.0) }
+            Picker(localized("Strength"), selection: Binding(get: { value }, set: set)) {
+                ForEach(names, id: \.0) { Text(strengthLabel($0.1)).tag($0.0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -185,7 +189,7 @@ struct SoundModesView: View {
             LevelPills(range: range, value: min(range.upperBound, max(range.lowerBound, value)),
                        tint: AmbientSoundMode.noiseCanceling.tint, isReadOnly: true) { _ in }
         case .named(let names):
-            Text(names.first { $0.0 == value }?.1 ?? "—")
+            Text(names.first { $0.0 == value }.map { strengthLabel($0.1) } ?? "—")
                 .font(.callout.weight(.medium))
                 .padding(.horizontal, 10).padding(.vertical, 4)
                 .background(AmbientSoundMode.noiseCanceling.tint.opacity(0.15), in: Capsule())
