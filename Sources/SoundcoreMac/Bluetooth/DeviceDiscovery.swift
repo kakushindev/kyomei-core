@@ -102,7 +102,7 @@ private final class SDPQuery: NSObject {
     }
 
     @objc nonisolated func sdpQueryComplete(_ device: IOBluetoothDevice!, status: IOReturn) {
-        MainActor.assumeIsolated { finish() }
+        DispatchQueue.main.async { [weak self] in self?.finish() }
     }
 }
 
@@ -133,6 +133,6 @@ final class BasebandConnector: NSObject {
     }
 
     @objc nonisolated func connectionComplete(_ device: IOBluetoothDevice!, status: IOReturn) {
-        MainActor.assumeIsolated { finish(status == kIOReturnSuccess) }
+        DispatchQueue.main.async { [weak self] in self?.finish(status == kIOReturnSuccess) }
     }
 }
