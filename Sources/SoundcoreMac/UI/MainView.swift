@@ -7,13 +7,13 @@ enum Pane: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .overview: "Overview"
-        case .soundModes: "Sound Modes"
-        case .equalizer: "Equalizer"
-        case .spatialAudio: "Spatial Audio"
-        case .controls: "Controls"
-        case .connections: "Multipoint"
-        case .device: "Device"
+        case .overview: localized("Overview")
+        case .soundModes: localized("Sound Modes")
+        case .equalizer: localized("Equalizer")
+        case .spatialAudio: localized("Spatial Audio")
+        case .controls: localized("Controls")
+        case .connections: localized("Multipoint")
+        case .device: localized("Device")
         }
     }
 
@@ -79,9 +79,9 @@ struct MainView: View {
                     Button {
                         controller.refresh()
                     } label: {
-                        Label("Refresh", systemImage: "arrow.clockwise")
+                        Label(localized("Refresh"), systemImage: "arrow.clockwise")
                     }
-                    .help("Read the current settings from the headphones (⌘R)")
+                    .help(localized("Read the current settings from the headphones (⌘R)"))
                 }
             }
         }
@@ -110,19 +110,19 @@ struct DeviceSwitcher: View {
 
     var body: some View {
         Menu {
-            Section("Paired Soundcore Devices") {
+            Section(localized("Paired Soundcore Devices")) {
                 ForEach(controller.pairedDevices) { device in
                     Button {
                         controller.connect(to: device.address)
                     } label: {
                         let active = device.address == controller.endpoint?.address && controller.status == .connected
-                        Label("\(device.name)\(device.isConnected ? "" : " — not connected")",
+                        Label(device.isConnected ? device.name : localized("\(device.name) — not connected"),
                               systemImage: active ? "checkmark.circle.fill" : (device.isConnected ? "circle.fill" : "circle"))
                     }
                 }
             }
             Divider()
-            Button("Bluetooth Settings…") { openBluetoothSettings() }
+            Button(localized("Bluetooth Settings…")) { openBluetoothSettings() }
         } label: {
             HStack(spacing: 10) {
                 ZStack {
@@ -148,13 +148,13 @@ struct DeviceSwitcher: View {
         .menuIndicator(.hidden)
         .glassPanel(cornerRadius: 14)
         .onAppear { controller.reloadPairedDevices() }
-        .help("Switch headphones")
+        .help(localized("Switch headphones"))
     }
 
     private var title: String {
         switch controller.status {
         case .connecting(let name): name
-        default: controller.endpoint?.name ?? "No headphones"
+        default: controller.endpoint?.name ?? localized("No headphones")
         }
     }
 
@@ -170,15 +170,15 @@ struct DeviceSwitcher: View {
     private var subtitle: String {
         switch controller.status {
         case .connected:
-            guard let s = controller.state else { return "Connected" }
-            if let r = s.right { return "L \(s.left.percent)%  ·  R \(r.percent)%" }
+            guard let s = controller.state else { return localized("Connected") }
+            if let r = s.right { return localized("L \(s.left.percent)%  ·  R \(r.percent)%") }
             return "\(s.left.percent)%"
-        case .connecting: return "Connecting…"
-        case .idle: return "Disconnected"
-        case .bluetoothOff: return "Bluetooth is off"
-        case .noDevice: return "Not connected"
-        case .unsupported: return "Unsupported model"
-        case .failed: return "Connection failed"
+        case .connecting: return localized("Connecting…")
+        case .idle: return localized("Disconnected")
+        case .bluetoothOff: return localized("Bluetooth is off")
+        case .noDevice: return localized("Not connected")
+        case .unsupported: return localized("Unsupported model")
+        case .failed: return localized("Connection failed")
         }
     }
 }
@@ -192,42 +192,42 @@ struct ConnectionStateView: View {
             VStack(spacing: 22) {
                 DeviceStage(mode: .transparency, isHeadphones: false)
                     .frame(width: 220, height: 220)
-                Text("Connecting to \(name)…").font(.title3).foregroundStyle(.secondary)
+                Text(localized("Connecting to \(name)…")).font(.title3).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .bluetoothOff:
             ContentUnavailableView {
-                Label("Bluetooth Is Off", systemImage: "bolt.horizontal.circle")
+                Label(localized("Bluetooth Is Off"), systemImage: "bolt.horizontal.circle")
             } description: {
-                Text("Turn on Bluetooth to control your headphones.")
+                Text(localized("Turn on Bluetooth to control your headphones."))
             } actions: {
-                Button("Open Bluetooth Settings") { openBluetoothSettings() }
-                Button("Try Again") { controller.connect() }
+                Button(localized("Open Bluetooth Settings")) { openBluetoothSettings() }
+                Button(localized("Try Again")) { controller.connect() }
             }
         case .unsupported(let name):
             ContentUnavailableView {
-                Label("Model Not Recognised", systemImage: "questionmark.circle")
+                Label(localized("Model Not Recognised"), systemImage: "questionmark.circle")
             } description: {
-                Text("\(name) answered, but its settings layout doesn't match a supported model. If you know the model, pick it below.")
+                Text(localized("\(name) answered, but its settings layout doesn't match a supported model. If you know the model, pick it below."))
             } actions: {
                 ModelOverrideMenu()
             }
         case .failed(let message):
             ContentUnavailableView {
-                Label("Couldn’t Connect", systemImage: "exclamationmark.triangle")
+                Label(localized("Couldn’t Connect"), systemImage: "exclamationmark.triangle")
             } description: {
                 Text(message)
             } actions: {
-                Button("Try Again") { controller.connect() }
+                Button(localized("Try Again")) { controller.connect() }
             }
         default:
             ContentUnavailableView {
-                Label("No Soundcore Headphones", systemImage: "earbuds")
+                Label(localized("No Soundcore Headphones"), systemImage: "earbuds")
             } description: {
-                Text("Connect your headphones to this Mac in Bluetooth settings, or pick a paired device below. The app connects automatically.")
+                Text(localized("Connect your headphones to this Mac in Bluetooth settings, or pick a paired device below. The app connects automatically."))
             } actions: {
-                Button("Open Bluetooth Settings") { openBluetoothSettings() }
-                Button("Try Again") { controller.connect() }
+                Button(localized("Open Bluetooth Settings")) { openBluetoothSettings() }
+                Button(localized("Try Again")) { controller.connect() }
             }
         }
     }
@@ -237,8 +237,8 @@ struct ModelOverrideMenu: View {
     @Environment(DeviceController.self) private var controller
 
     var body: some View {
-        Menu("Device Model") {
-            Button("Detect Automatically") { controller.setModelOverride(nil) }
+        Menu(localized("Device Model")) {
+            Button(localized("Detect Automatically")) { controller.setModelOverride(nil) }
             Divider()
             ForEach(DeviceModel.allCases) { model in
                 Button("\(model.displayName) (\(model.rawValue))") { controller.setModelOverride(model) }
@@ -269,6 +269,7 @@ private struct ErrorToast: View {
                         Image(systemName: "xmark").imageScale(.small)
                     }
                     .buttonStyle(.borderless)
+                    .accessibilityLabel(localized("Dismiss"))
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)

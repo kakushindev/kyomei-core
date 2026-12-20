@@ -17,28 +17,28 @@ struct SoundcoreMacApp: App {
         .handlesExternalEvents(matching: [])
         .commands {
             CommandGroup(replacing: .newItem) {}
-            CommandMenu("Headphones") {
+            CommandMenu(localized("Headphones")) {
                 ForEach(Array(AmbientSoundMode.allCases.enumerated()), id: \.element) { index, mode in
                     Button(mode.title) { controller.setAmbient(mode) }
                         .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
                         .disabled(controller.profile?.soundModes?.ambientModes.contains(mode) != true)
                 }
-                Button("Cycle Sound Mode") { controller.cycleAmbient() }
+                Button(localized("Cycle Sound Mode")) { controller.cycleAmbient() }
                     .keyboardShortcut("m", modifiers: .command)
                     .disabled(controller.profile?.soundModes == nil)
                 Divider()
                 if controller.state?.spatialAudio != nil {
-                    Button("Toggle Spatial Audio") {
+                    Button(localized("Toggle Spatial Audio")) {
                         controller.setSpatialAudio(enabled: !(controller.state?.spatialAudio?.isEnabled ?? true))
                     }
                 }
-                Button("Refresh") { controller.refresh() }
+                Button(localized("Refresh")) { controller.refresh() }
                     .keyboardShortcut("r", modifiers: .command)
-                Button("Reconnect") { controller.connect() }
+                Button(localized("Reconnect")) { controller.connect() }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
             }
             CommandGroup(after: .toolbar) {
-                Picker("Appearance", selection: $appearance) {
+                Picker(localized("Appearance"), selection: $appearance) {
                     ForEach(AppAppearance.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
                 }
                 .onChange(of: appearance) { _, new in new.apply() }

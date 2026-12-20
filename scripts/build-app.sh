@@ -46,6 +46,11 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APPEX/Contents/MacOS"
 cp "$BIN_DIR/SoundcoreMac" "$APP/Contents/MacOS/$APP_NAME"
 cp "$BIN_DIR/SoundcoreWidget" "$APPEX/Contents/MacOS/KyomeiWidget"
 
+# Expose each target's languages directly to macOS before signing either bundle.
+mkdir -p "$APPEX/Contents/Resources"
+cp -R Sources/SoundcoreMac/Resources/*.lproj "$APP/Contents/Resources/"
+cp -R Sources/SoundcoreWidget/Resources/*.lproj "$APPEX/Contents/Resources/"
+
 ICONSET="$BUILD_DIR/AppIcon.iconset"
 if [[ ! -f "$BUILD_DIR/AppIcon.icns" || scripts/make-icon.swift -nt "$BUILD_DIR/AppIcon.icns" ]]; then
   echo "▸ Rendering icon…"

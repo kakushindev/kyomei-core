@@ -135,7 +135,7 @@ final class DeviceController: NSObject {
             guard !Task.isCancelled else { return }
         }
         guard let target = await DeviceDiscovery.endpoint(for: device) else {
-            status = device.isConnected() ? .unsupported(name: candidate.name) : .failed("\(candidate.name) is not in range.")
+            status = device.isConnected() ? .unsupported(name: candidate.name) : .failed(localized("\(candidate.name) is not in range."))
             return
         }
         endpoint = target
@@ -270,15 +270,23 @@ final class DeviceController: NSObject {
 
     private func publishWidget() {
         widget.publish(state: status == .connected ? state : nil, profile: profile, name: deviceName,
-                       equalizerName: state.flatMap(equalizerName))
+                       equalizer: state.flatMap(equalizerLabel))
     }
 
     func equalizerName(_ s: DeviceState) -> String? {
+        guard let label = equalizerLabel(s) else { return nil }
+        return label.isKey ? localized.name(label.name) : label.name
+    }
+
+    private func equalizerLabel(_ s: DeviceState) -> (name: String, isKey: Bool)? {
         guard let eq = s.equalizer else { return nil }
         if eq.isCustom {
-            return customProfiles.profiles.first { $0.bands == eq.visible }?.name ?? "Custom"
+            if let profile = customProfiles.profiles.first(where: { $0.bands == eq.visible }) {
+                return (profile.name, false)
+            }
+            return ("Custom", true)
         }
-        return profile?.equalizer?.presets.first { $0.id == eq.presetID }?.name ?? "Preset"
+        return (profile?.equalizer?.presets.first { $0.id == eq.presetID }?.name ?? "Preset", true)
     }
 
     // MARK: - Sending

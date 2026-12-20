@@ -11,7 +11,7 @@ struct MenuBarLabel: View {
         Group {
             if let s = controller.state, controller.status == .connected {
                 Image(systemName: symbol)
-                if showBattery { Text("\(s.lowestPercent)%") }
+                if showBattery { Text(verbatim: "\(s.lowestPercent)%") }
             } else {
                 Image(systemName: symbol).opacity(0.5)
             }
@@ -33,12 +33,12 @@ struct MenuBarView: View {
             if let s = controller.state, let p = controller.profile, controller.status == .connected {
                 HStack {
                     if let r = s.right {
-                        BatteryChip(battery: s.left, label: "L")
-                        BatteryChip(battery: r, label: "R")
+                        BatteryChip(battery: s.left, label: localized("L"))
+                        BatteryChip(battery: r, label: localized("R"))
                     } else {
-                        BatteryChip(battery: s.left, label: "Battery")
+                        BatteryChip(battery: s.left, label: localized("Battery"))
                     }
-                    if let c = s.caseBattery { BatteryChip(battery: c, label: "Case") }
+                    if let c = s.caseBattery { BatteryChip(battery: c, label: localized("Case")) }
                 }
                 .padding(.vertical, 9)
                 .inset(cornerRadius: 12)
@@ -48,7 +48,7 @@ struct MenuBarView: View {
                 VStack(spacing: 10) {
                     if let presets = p.equalizer?.presets {
                         HStack {
-                            Label("Equalizer", systemImage: "slider.vertical.3")
+                            Label(localized("Equalizer"), systemImage: "slider.vertical.3")
                             Spacer()
                             Menu(controller.equalizerName(s) ?? "—") {
                                 ForEach(presets) { preset in
@@ -56,9 +56,9 @@ struct MenuBarView: View {
                                         controller.selectPreset(preset)
                                     } label: {
                                         if s.equalizer?.isCustom == false, s.equalizer?.presetID == preset.id {
-                                            Label(preset.name, systemImage: "checkmark")
+                                            Label(localized.name(preset.name), systemImage: "checkmark")
                                         } else {
-                                            Text(preset.name)
+                                            Text(localized.name(preset.name))
                                         }
                                     }
                                 }
@@ -73,10 +73,10 @@ struct MenuBarView: View {
                         }
                     }
                     if let spatial = s.spatialAudio {
-                        quickToggle("Spatial Audio", "dot.radiowaves.left.and.right", spatial.isEnabled) { controller.setSpatialAudio(enabled: $0) }
+                        quickToggle(localized("Spatial Audio"), "dot.radiowaves.left.and.right", spatial.isEnabled) { controller.setSpatialAudio(enabled: $0) }
                     }
                     if let on = s.flags[.gamingMode] {
-                        quickToggle("Gaming Mode", "gamecontroller", on) { controller.setFlag(.gamingMode, $0) }
+                        quickToggle(localized("Gaming Mode"), "gamecontroller", on) { controller.setFlag(.gamingMode, $0) }
                     }
                     if let on = s.flags[.ldac] {
                         quickToggle("LDAC", "hifispeaker", on) { controller.setFlag(.ldac, $0) }
@@ -86,7 +86,7 @@ struct MenuBarView: View {
                 Button {
                     controller.connect()
                 } label: {
-                    Label("Connect", systemImage: "antenna.radiowaves.left.and.right").frame(maxWidth: .infinity)
+                    Label(localized("Connect"), systemImage: "antenna.radiowaves.left.and.right").frame(maxWidth: .infinity)
                 }
                 .controlSize(.large)
                 .glassButtonStyle(prominent: true)
@@ -97,7 +97,7 @@ struct MenuBarView: View {
             Divider()
 
             HStack {
-                Button("Open \(Brand.name)") {
+                Button(localized("Open \(Brand.name)")) {
                     openWindow(id: "main")
                     NSApp.activate(ignoringOtherApps: true)
                 }
@@ -108,13 +108,15 @@ struct MenuBarView: View {
                 } label: {
                     Image(systemName: "gearshape")
                 }
-                .help("Settings")
+                .accessibilityLabel(localized("Settings"))
+                .help(localized("Settings"))
                 Button {
                     NSApp.terminate(nil)
                 } label: {
                     Image(systemName: "power")
                 }
-                .help("Quit")
+                .accessibilityLabel(localized("Quit"))
+                .help(localized("Quit"))
             }
             .buttonStyle(.borderless)
         }
@@ -156,12 +158,12 @@ struct MenuBarView: View {
 
     private var statusLine: String {
         switch controller.status {
-        case .connected: return controller.state?.soundModes?.ambient.title ?? controller.state?.model.displayName ?? "Connected"
-        case .connecting: return "Connecting…"
-        case .bluetoothOff: return "Bluetooth is off"
-        case .unsupported: return "Unsupported model"
-        case .failed: return "Connection failed"
-        default: return "Not connected"
+        case .connected: return controller.state?.soundModes?.ambient.title ?? controller.state?.model.displayName ?? localized("Connected")
+        case .connecting: return localized("Connecting…")
+        case .bluetoothOff: return localized("Bluetooth is off")
+        case .unsupported: return localized("Unsupported model")
+        case .failed: return localized("Connection failed")
+        default: return localized("Not connected")
         }
     }
 }
@@ -178,48 +180,48 @@ struct AppSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Picker("Appearance", selection: $appearance) {
+                Picker(localized("Appearance"), selection: $appearance) {
                     ForEach(AppAppearance.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .onChange(of: appearance) { _, new in withAnimation(.smooth) { new.apply() } }
             } footer: {
-                Text("System follows the macOS light or dark setting.")
+                Text(localized("System follows the macOS light or dark setting."))
             }
             Section {
-                Toggle("Open at Login", isOn: $launchAtLogin)
+                Toggle(localized("Open at Login"), isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, on in
                         do {
                             try LaunchAtLogin.set(on)
                             loginError = nil
                         } catch {
-                            loginError = error.localizedDescription
+                            loginError = localized("Couldn’t change the login setting. \(error.localizedDescription)")
                             launchAtLogin = LaunchAtLogin.isEnabled
                         }
                     }
                 if let loginError { Text(loginError).font(.caption).foregroundStyle(.red) }
-                Toggle("Show in Dock", isOn: $showInDock)
+                Toggle(localized("Show in Dock"), isOn: $showInDock)
                     .onChange(of: showInDock) { _, on in AppDelegate.applyActivationPolicy(showInDock: on) }
-                Toggle("Show Battery Level in Menu Bar", isOn: $showBattery)
+                Toggle(localized("Show Battery Level in Menu Bar"), isOn: $showBattery)
             }
             Section {
-                Toggle("Low Battery Notifications", isOn: $notifications)
+                Toggle(localized("Low Battery Notifications"), isOn: $notifications)
                     .onChange(of: notifications) { _, on in controller.batteryMonitor.isEnabled = on }
             } footer: {
-                Text("Notifies you once when a battery drops to 20%.")
+                Text(localized("Notifies you once when a battery drops to 20%."))
             }
-            Section("Keyboard Shortcuts") {
-                LabeledContent("Noise Cancelling", value: "⌘1")
-                LabeledContent("Transparency", value: "⌘2")
-                LabeledContent("Normal", value: "⌘3")
-                LabeledContent("Cycle Sound Mode", value: "⌘M")
-                LabeledContent("Refresh", value: "⌘R")
+            Section(localized("Keyboard Shortcuts")) {
+                LabeledContent(localized("Noise Cancelling"), value: "⌘1")
+                LabeledContent(localized("Transparency"), value: "⌘2")
+                LabeledContent(localized("Normal"), value: "⌘3")
+                LabeledContent(localized("Cycle Sound Mode"), value: "⌘M")
+                LabeledContent(localized("Refresh"), value: "⌘R")
             }
             Section {
-                Text("Add the \(Brand.name) widget from the desktop: right-click the wallpaper → Edit Widgets.")
+                Text(localized("Add the \(Brand.name) widget from the desktop: right-click the wallpaper → Edit Widgets."))
                     .font(.callout).foregroundStyle(.secondary)
             } header: {
-                Text("Widgets")
+                Text(localized("Widgets"))
             }
             Section {
                 HStack(alignment: .top, spacing: 12) {
@@ -229,28 +231,27 @@ struct AppSettingsView: View {
                         .padding(6)
                         .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(Color(red: 0.78, green: 0.06, blue: 0.18), lineWidth: 1.5))
                         .rotationEffect(.degrees(-6))
-                        .accessibilityLabel("Kyōmei, resonance")
+                        .accessibilityLabel(localized("Kyōmei, resonance"))
                     VStack(alignment: .leading, spacing: 3) {
                         Text("\(Brand.name) \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
                             .font(.headline)
-                        Text(Brand.tagline).foregroundStyle(.secondary)
-                        Text("Open source by \(Brand.organization).").foregroundStyle(.secondary)
+                        Text(localized.name(Brand.tagline)).foregroundStyle(.secondary)
+                        Text(localized("Open source by \(Brand.organization).")).foregroundStyle(.secondary)
                     }
                 }
                 HStack {
                     Link("GitHub", destination: Brand.repository)
-                    Link("Releases", destination: Brand.releases)
-                    Link("Report an Issue", destination: Brand.issues)
+                    Link(localized("Releases"), destination: Brand.releases)
+                    Link(localized("Report an Issue"), destination: Brand.issues)
                     Link("Kakushin", destination: Brand.organizationURL)
                 }
-                Text(Brand.disclaimer).font(.caption).foregroundStyle(.secondary)
+                Text(localized.name(Brand.disclaimer)).font(.caption).foregroundStyle(.secondary)
             } header: {
-                Text("About")
+                Text(localized("About"))
             }
         }
         .formStyle(.grouped)
-        .frame(width: 440)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: 440, height: 600)
         .onAppear { notifications = controller.batteryMonitor.isEnabled }
     }
 }

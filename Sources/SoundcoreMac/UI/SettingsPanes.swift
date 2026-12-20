@@ -16,8 +16,8 @@ struct SpatialAudioView: View {
                             .frame(height: 60)
                         Toggle(isOn: Binding(get: { spatial.isEnabled }, set: { controller.setSpatialAudio(enabled: $0) })) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Spatial Audio").font(.headline)
-                                Text("Virtual surround that places sound around you.").font(.callout).foregroundStyle(.secondary)
+                                Text(localized("Spatial Audio")).font(.headline)
+                                Text(localized("Virtual surround that places sound around you.")).font(.callout).foregroundStyle(.secondary)
                             }
                         }
                         .toggleStyle(.switch)
@@ -26,12 +26,12 @@ struct SpatialAudioView: View {
                     .glassPanel(cornerRadius: 24, tint: spatial.isEnabled ? .accentColor : nil)
 
                     VStack(alignment: .leading, spacing: 12) {
-                        PanelTitle(title: "Mode")
+                        PanelTitle(title: localized("Mode"))
                         OptionTiles(options: SpatialAudioMode.allCases, selection: spatial.isEnabled ? spatial.mode : nil,
                                     title: \.title, symbol: \.symbol) { controller.setSpatialMode($0) }
                             .disabled(!spatial.isEnabled)
                             .opacity(spatial.isEnabled ? 1 : 0.5)
-                        Text("Choosing an equalizer preset turns spatial audio off, the same as in the Soundcore app.")
+                        Text(localized("Choosing an equalizer preset turns spatial audio off, the same as in the Soundcore app."))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     .padding(18)
@@ -57,11 +57,11 @@ struct ControlsView: View {
                     if let spec = p.buttons { grid(spec, s) }
                     if let bassUp = s.bassUpButton {
                         VStack(alignment: .leading, spacing: 12) {
-                            PanelTitle(title: "Double Press", symbol: "hand.tap.fill")
+                            PanelTitle(title: localized("Double Press"), symbol: "hand.tap.fill")
                             Toggle(isOn: Binding(get: { bassUp }, set: { controller.setBassUpButton($0) })) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("BassUp")
-                                    Text("Double-press the power button to boost bass.").font(.caption).foregroundStyle(.secondary)
+                                    Text(localized("Double-press the power button to boost bass.")).font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                             .toggleStyle(.switch)
@@ -70,7 +70,7 @@ struct ControlsView: View {
                         .glassPanel()
                     }
                     if p.canResetButtons {
-                        Button("Restore Default Controls…") { confirmReset = true }
+                        Button(localized("Restore Default Controls…")) { confirmReset = true }
                             .glassButtonStyle()
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -79,21 +79,21 @@ struct ControlsView: View {
                 .frame(maxWidth: 760)
                 .frame(maxWidth: .infinity)
             }
-            .confirmationDialog("Restore the default touch controls?", isPresented: $confirmReset) {
-                Button("Restore Defaults", role: .destructive) { controller.resetButtons() }
+            .confirmationDialog(localized("Restore the default touch controls?"), isPresented: $confirmReset) {
+                Button(localized("Restore Defaults"), role: .destructive) { controller.resetButtons() }
             }
         }
     }
 
     private func grid(_ spec: ButtonSpec, _ s: DeviceState) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            PanelTitle(title: "Touch Controls", symbol: "hand.tap",
-                       trailing: s.tws?.isConnected == false ? "Single earbud" : "Both earbuds")
+            PanelTitle(title: localized("Touch Controls"), symbol: "hand.tap",
+                       trailing: s.tws?.isConnected == false ? localized("Single earbud") : localized("Both earbuds"))
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
                 GridRow {
                     Color.clear.frame(width: 1, height: 1)
-                    Label("Left", systemImage: "airpod.left").font(.callout.weight(.semibold))
-                    Label("Right", systemImage: "airpod.right").font(.callout.weight(.semibold))
+                    Label(localized("Left"), systemImage: "airpod.left").font(.callout.weight(.semibold))
+                    Label(localized("Right"), systemImage: "airpod.right").font(.callout.weight(.semibold))
                 }
                 Divider().gridCellUnsizedAxes(.horizontal)
                 ForEach(spec.pressKinds) { press in
@@ -105,8 +105,8 @@ struct ControlsView: View {
                 }
             }
             Text(s.tws?.isConnected == false
-                 ? "Showing actions used when wearing a single earbud."
-                 : "Showing actions used when both earbuds are in your ears.")
+                 ? localized("Showing actions used when wearing a single earbud.")
+                 : localized("Showing actions used when both earbuds are in your ears."))
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(18)
@@ -117,8 +117,9 @@ struct ControlsView: View {
         let key = ButtonKey(side, press)
         let current = controller.buttonAction(key)
         let actions = spec.settings(for: press)?.actions ?? []
-        return Picker("", selection: Binding<ButtonAction?>(get: { current }, set: { controller.setButton(key, action: $0) })) {
-            Text("None").tag(ButtonAction?.none)
+        let ear = side == .left ? localized("Left") : localized("Right")
+        return Picker(localized("\(ear) · \(press.title)"), selection: Binding<ButtonAction?>(get: { current }, set: { controller.setButton(key, action: $0) })) {
+            Text(localized("None")).tag(ButtonAction?.none)
             Divider()
             ForEach(actions) { Text($0.title).tag(ButtonAction?.some($0)) }
             if let current, !actions.contains(current) {
@@ -140,13 +141,13 @@ struct ConnectionsView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Toggle(isOn: Binding(get: { dual }, set: { controller.setDualConnections($0) })) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Connect to Two Devices").font(.headline)
-                                Text("Stay connected to this Mac and your phone at the same time.").font(.callout).foregroundStyle(.secondary)
+                                Text(localized("Connect to Two Devices")).font(.headline)
+                                Text(localized("Stay connected to this Mac and your phone at the same time.")).font(.callout).foregroundStyle(.secondary)
                             }
                         }
                         .toggleStyle(.switch)
                         if s.flags[.ldac] == true {
-                            Label("LDAC is on. Multipoint may be unavailable while LDAC is enabled.", systemImage: "info.circle")
+                            Label(localized("LDAC is on. Multipoint may be unavailable while LDAC is enabled."), systemImage: "info.circle")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -156,19 +157,20 @@ struct ConnectionsView: View {
                     if dual {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                PanelTitle(title: "Paired Devices", symbol: "laptopcomputer.and.iphone")
+                                PanelTitle(title: localized("Paired Devices"), symbol: "laptopcomputer.and.iphone")
                                 Button {
                                     controller.refreshDualConnections()
                                 } label: {
                                     Image(systemName: "arrow.clockwise")
                                 }
                                 .buttonStyle(.borderless)
-                                .help("Reload")
+                                .accessibilityLabel(localized("Reload"))
+                                .help(localized("Reload"))
                             }
                             .padding(.bottom, 6)
                             if controller.dualConnectionDevices.isEmpty {
                                 HStack {
-                                    Text(controller.isLoadingDualConnections ? "Loading…" : "No devices reported").foregroundStyle(.secondary)
+                                    Text(controller.isLoadingDualConnections ? localized("Loading…") : localized("No devices reported")).foregroundStyle(.secondary)
                                     if controller.isLoadingDualConnections { ProgressView().controlSize(.small) }
                                 }
                             }
@@ -180,10 +182,10 @@ struct ConnectionsView: View {
                                         .foregroundStyle(device.isConnected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(device.name.isEmpty ? device.macAddressString : device.name)
-                                        Text(device.isConnected ? "Connected" : "Paired").font(.caption).foregroundStyle(.secondary)
+                                        Text(device.isConnected ? localized("Connected") : localized("Paired")).font(.caption).foregroundStyle(.secondary)
                                     }
                                     Spacer()
-                                    Button(device.isConnected ? "Disconnect" : "Connect") {
+                                    Button(device.isConnected ? localized("Disconnect") : localized("Connect")) {
                                         controller.setDualConnection(device, connected: !device.isConnected)
                                     }
                                     .glassButtonStyle(prominent: !device.isConnected)
@@ -221,32 +223,32 @@ struct DeviceSettingsView: View {
             Form {
                 let audio = p.flags.filter(\.isAudio)
                 let general = p.flags.filter { !$0.isAudio }
-                if !audio.isEmpty { Section("Audio") { ForEach(audio) { flagToggle($0, s) } } }
-                if !general.isEmpty { Section("General") { ForEach(general) { flagToggle($0, s) } } }
+                if !audio.isEmpty { Section(localized("Audio")) { ForEach(audio) { flagToggle($0, s) } } }
+                if !general.isEmpty { Section(localized("General")) { ForEach(general) { flagToggle($0, s) } } }
 
                 if let minutes = p.autoPowerOffMinutes, let off = s.autoPowerOff {
-                    Section("Power") {
-                        Toggle("Auto Power Off", isOn: Binding(
+                    Section(localized("Power")) {
+                        Toggle(localized("Auto Power Off"), isOn: Binding(
                             get: { off.isEnabled },
                             set: { controller.setAutoPowerOff(AutoPowerOff(isEnabled: $0, durationIndex: off.durationIndex)) }))
-                        Picker("Turn Off After", selection: Binding(
+                        Picker(localized("Turn Off After"), selection: Binding(
                             get: { off.durationIndex },
                             set: { controller.setAutoPowerOff(AutoPowerOff(isEnabled: off.isEnabled, durationIndex: $0)) }
                         )) {
-                            ForEach(Array(minutes.enumerated()), id: \.offset) { Text("\($0.element) minutes").tag(UInt8($0.offset)) }
+                            ForEach(Array(minutes.enumerated()), id: \.offset) { Text(localized("\($0.element) minutes")).tag(UInt8($0.offset)) }
                         }
                         .disabled(!off.isEnabled)
                     }
                 }
 
                 if let limit = s.limitHighVolume, p.hasLimitHighVolume {
-                    Section("Hearing Protection") {
+                    Section(localized("Hearing Protection")) {
                         Toggle(isOn: Binding(get: { limit.isEnabled },
                                              set: { controller.setLimitHighVolume(enabled: $0, dbLimit: limit.dbLimit) })) {
-                            Text("Limit High Volume")
-                            Text("Caps the maximum output level.")
+                            Text(localized("Limit High Volume"))
+                            Text(localized("Caps the maximum output level."))
                         }
-                        Picker("Maximum Level", selection: Binding(
+                        Picker(localized("Maximum Level"), selection: Binding(
                             get: { limit.dbLimit },
                             set: { controller.setLimitHighVolume(enabled: limit.isEnabled, dbLimit: $0) }
                         )) {
@@ -256,7 +258,7 @@ struct DeviceSettingsView: View {
                             }
                         }
                         .disabled(!limit.isEnabled)
-                        Picker("Level Reading", selection: Binding(
+                        Picker(localized("Level Reading"), selection: Binding(
                             get: { limit.refreshRate }, set: { controller.setLimitHighVolumeRefreshRate($0) }
                         )) {
                             ForEach(DecibelRefreshRate.allCases) { Text($0.title).tag($0) }
@@ -265,18 +267,18 @@ struct DeviceSettingsView: View {
                     }
                 }
 
-                Section("About") {
-                    LabeledContent("Name", value: controller.deviceName)
-                    LabeledContent("Model") {
+                Section(localized("About")) {
+                    LabeledContent(localized("Name"), value: controller.deviceName)
+                    LabeledContent(localized("Model")) {
                         HStack {
                             Text("\(s.model.displayName) (\(s.model.rawValue))")
                             ModelOverrideMenu()
                         }
                     }
-                    LabeledContent("Firmware", value: s.firmware ?? "—")
-                    LabeledContent("Serial Number") { Text(s.serialNumber ?? "—").textSelection(.enabled) }
-                    if let tws = s.tws { LabeledContent("Primary Earbud", value: tws.host == .left ? "Left" : "Right") }
-                    LabeledContent("Bluetooth Address", value: controller.endpoint?.address.uppercased() ?? "—")
+                    LabeledContent(localized("Firmware"), value: s.firmwareLabel)
+                    LabeledContent(localized("Serial Number")) { Text(s.serialNumber ?? "—").textSelection(.enabled) }
+                    if let tws = s.tws { LabeledContent(localized("Primary Earbud"), value: tws.host == .left ? localized("Left") : localized("Right")) }
+                    LabeledContent(localized("Bluetooth Address"), value: controller.endpoint?.address.uppercased() ?? "—")
                 }
             }
             .formStyle(.grouped)
