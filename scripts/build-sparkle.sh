@@ -21,7 +21,6 @@ mkdir build/sparkle
 tar -xf "$archive" -C build/sparkle Sparkle.framework bin LICENSE
 
 frameworks="$PWD/build/sparkle"
-link=()
 if [[ "${CODESIGN_IDENTITY:--}" == "-" ]]; then
   # Ad hoc code has no Team ID. Merge Sparkle so hardened library validation can stay on.
   source=build/Sparkle-2.11.1-source.tar.gz
@@ -40,9 +39,9 @@ if [[ "${CODESIGN_IDENTITY:--}" == "-" ]]; then
     CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=NO SPARKLE_EMBED_INSTALLER_LAUNCHER_XPC_SERVICE=0 \
     SPARKLE_EMBED_DOWNLOADER_XPC_SERVICE=0 build
   frameworks="$PWD/build/sparkle-derived/Build/Products/Release"
-  link=(-Xlinker -merge_framework -Xlinker Sparkle)
+  export KYOMEI_MERGE_SPARKLE=1
 fi
 
 swift build -c release "$@" --product SoundcoreMac -Xswiftc -DKYOMEI_SPARKLE \
-  -Xswiftc "-F$frameworks" -Xlinker "-F$frameworks" $link \
+  -Xswiftc "-F$frameworks" -Xlinker "-F$frameworks" \
   -Xlinker -rpath -Xlinker '@executable_path/../Frameworks'
