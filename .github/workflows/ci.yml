@@ -47,6 +47,13 @@ jobs:
       - name: Package and verify DMG
         run: ./scripts/package-dmg.sh build/Kyomei.app build/dist
 
+      - name: Verify ad hoc in-app updates with an ephemeral public key
+        run: |
+          export SPARKLE_PUBLIC_KEY="$(swift -e 'import Foundation; import CryptoKit; print(Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString())')"
+          test -n "$SPARKLE_PUBLIC_KEY"
+          ./scripts/build-app.sh
+          ./scripts/verify-app.sh build/Kyomei.app "$(cat VERSION)"
+
       - name: Upload CI build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

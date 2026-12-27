@@ -102,6 +102,7 @@ jobs:
         env:
           KYOMEI_VERSION: ${{ steps.version.outputs.version }}
           KYOMEI_BUILD: ${{ github.run_number }}
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
           CODESIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
         run: ./scripts/build-app.sh
 
@@ -164,6 +165,13 @@ jobs:
           SIGNING: ${{ steps.status.outputs.signing }}
         run: ./scripts/release-notes.sh "v$VERSION" "$SIGNING" "build/dist/Kyomei-$VERSION-macOS.dmg" > build/dist/RELEASE_NOTES.md
 
+      - name: Sign the final in-app update
+        if: vars.SPARKLE_PUBLIC_KEY != ''
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ./scripts/create-appcast.sh "$VERSION"
+
       - name: Remove temporary keychain
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/kyomei-signing.keychain-db" 2>/dev/null || true
@@ -193,20 +201,25 @@ jobs:
 
       - name: Check artifacts
         working-directory: dist
+        env:
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
         run: |
           dmg="Kyomei-$VERSION-macOS.dmg"
           test -s "$dmg" && test -s "$dmg.sha256" && test -s RELEASE_NOTES.md
           sha256sum -c "$dmg.sha256"
+          if [[ -n "$SPARKLE_PUBLIC_KEY" ]]; then test -s appcast.xml; fi
 
       - name: Create draft release and upload
         working-directory: dist
         run: |
+          assets=("Kyomei-$VERSION-macOS.dmg" "Kyomei-$VERSION-macOS.dmg.sha256")
+          if [[ -f appcast.xml ]]; then assets+=(appcast.xml); fi
           gh release create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" \
             --draft --verify-tag \
             --title "Kyōmei $VERSION" \
             --notes-file RELEASE_NOTES.md \
-            "Kyomei-$VERSION-macOS.dmg" "Kyomei-$VERSION-macOS.dmg.sha256"
+            "${assets[@]}"
 
       - name: Verify uploaded assets, then publish
         working-directory: dist
@@ -218,6 +231,9 @@ jobs:
           if [[ "$uploaded" != "$expected" ]]; then
             echo "::error::Uploaded $dmg is $uploaded bytes, expected $expected. Leaving the release as a draft."
             exit 1
+          fi
+          if [[ -f appcast.xml ]]; then
+            gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern appcast.xml --output - | cmp - appcast.xml
           fi
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
           echo "Published https://github.com/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME"

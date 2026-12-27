@@ -9,6 +9,8 @@
 #   KYOMEI_BUILD       CFBundleVersion build number; defaults to 1
 #   KYOMEI_ARCHS       "arm64 x86_64" (default, universal) or a single arch
 #   CODESIGN_IDENTITY  e.g. "Developer ID Application: Name (TEAMID)"; ad hoc when unset
+#   SPARKLE_PUBLIC_KEY enable signed in-app updates (ad hoc builds need full Xcode)
+#   GITHUB_REPOSITORY  owner/repo hosting the matching signed releases
 set -euo pipefail
 
 ROOT="${0:A:h:h}"
@@ -36,7 +38,13 @@ ARCH_FLAGS=()
 for arch in $ARCHS; do ARCH_FLAGS+=(--arch "$arch"); done
 
 echo "▸ Compiling $DISPLAY_NAME $VERSION ($BUILD_NUMBER) for ${ARCHS[*]}…"
-swift build -c release $ARCH_FLAGS --product SoundcoreMac
+if [[ -n "${SPARKLE_PUBLIC_KEY:-}" ]]; then
+  [[ "$SPARKLE_PUBLIC_KEY" =~ '^[A-Za-z0-9+/]{43}=$' ]] || { echo "Invalid Sparkle public key" >&2; exit 1; }
+  [[ "${GITHUB_REPOSITORY:-}" =~ '^[[:alnum:]-]+/[[:alnum:]_.-]+$' ]] || { echo "Set GITHUB_REPOSITORY to owner/repo" >&2; exit 1; }
+  scripts/build-sparkle.sh $ARCH_FLAGS
+else
+  swift build -c release $ARCH_FLAGS --product SoundcoreMac
+fi
 swift build -c release $ARCH_FLAGS --product SoundcoreWidget
 BIN_DIR="$(swift build -c release $ARCH_FLAGS --show-bin-path)"
 
@@ -96,6 +104,33 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+
+if [[ -n "${SPARKLE_PUBLIC_KEY:-}" ]]; then
+  plist="$APP/Contents/Info.plist"
+  plutil -insert SUFeedURL -string "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/appcast.xml" "$plist"
+  plutil -insert SUPublicEDKey -string "$SPARKLE_PUBLIC_KEY" "$plist"
+  for key in SUVerifyUpdateBeforeExtraction SURequireSignedFeed SURequireFeedBundleIdentifier SUEnableAutomaticChecks; do
+    plutil -insert "$key" -bool YES "$plist"
+  done
+  plutil -insert SUSignedFeedFailureExpirationInterval -integer 0 "$plist"
+  plutil -insert SUScheduledCheckInterval -integer 86400 "$plist"
+
+  framework="$APP/Contents/Frameworks/Sparkle.framework"
+  ditto "$BUILD_DIR/sparkle/Sparkle.framework" "$framework"
+  cp "$BUILD_DIR/sparkle/LICENSE" "$APP/Contents/Resources/Sparkle-LICENSE"
+  # The host is not sandboxed and does not use Sparkle's optional XPC services.
+  version="$framework/Versions/B"
+  rm -rf "$version/XPCServices" "$framework/XPCServices"
+  timestamp=(--timestamp)
+  if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    # Keep the framework's UI resources and installer helpers for the merged code.
+    rm "$version/Sparkle" "$framework/Sparkle"
+    timestamp=()
+  fi
+  for component in "$version/Autoupdate" "$version/Updater.app" "$framework"; do
+    codesign --force --options runtime $timestamp --sign "$SIGN_IDENTITY" "$component"
+  done
+fi
 
 cat > "$APPEX/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

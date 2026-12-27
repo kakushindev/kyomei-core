@@ -47,16 +47,41 @@ LOAD_COMMANDS="$(otool -l "$WIDGET_EXE")"
 WIDGET_ENTITLEMENTS="$(codesign -d --entitlements - "$WIDGET" 2>/dev/null || true)"
 [[ "$WIDGET_ENTITLEMENTS" == *com.apple.security.app-sandbox* ]] || fail "widget is not sandboxed; WidgetKit will not load it"
 
-# Only system frameworks and the Swift runtime may be linked.
+# Only configured builds may link the embedded updater.
+sparkle=false
+if [[ -n "$(read_key "$PLIST" SUFeedURL)" ]]; then
+  [[ "$(read_key "$PLIST" SUFeedURL)" == https://github.com/*/releases/latest/download/appcast.xml ]] || fail "unexpected update feed"
+  [[ -n "$(read_key "$PLIST" SUPublicEDKey)" ]] || fail "missing Sparkle public key"
+  for key in SUVerifyUpdateBeforeExtraction SURequireSignedFeed SURequireFeedBundleIdentifier; do
+    [[ "$(read_key "$PLIST" "$key")" == true ]] || fail "missing $key"
+  done
+  [[ "$(read_key "$PLIST" SUSignedFeedFailureExpirationInterval)" == 0 ]] || fail "feed signature failures must not expire"
+  codesign --verify --deep --strict "$APP/Contents/Frameworks/Sparkle.framework" || fail "invalid Sparkle signature"
+  sparkle=true
+fi
+linked=false
 # Dependency lines are indented; universal binaries add an unindented header per architecture.
 for line in "${(@f)$(otool -L "$EXE")}"; do
   [[ "$line" == [[:space:]]* ]] || continue
   lib="${${(z)line}[1]}"
+  if [[ "$lib" == @rpath/Sparkle.framework/Versions/B/Sparkle ]]; then
+    linked=true
+    continue
+  fi
   [[ "$lib" == /System/Library/* || "$lib" == /usr/lib/* ]] || fail "unexpected dynamic dependency: $lib"
 done
 
 codesign --verify --strict "$APP" || fail "code signature invalid"
 SIGNING_INFO="$(codesign -dv "$APP" 2>&1 || true)"
+if [[ "$sparkle" == true && "$SIGNING_INFO" == *Signature=adhoc* ]]; then
+  [[ "$linked" == false && "$SIGNING_INFO" == *runtime* ]] || fail "ad hoc updates require merged Sparkle and hardened runtime"
+  for arch in ${=ARCHS}; do
+    symbols="$(nm -arch "$arch" -gU "$EXE")"
+    [[ "$symbols" == *'_OBJC_CLASS_$_SPUUpdater'* ]] || fail "missing merged updater for $arch"
+  done
+else
+  [[ "$linked" == "$sparkle" ]] || fail "Sparkle linkage and feed configuration disagree"
+fi
 SIGNATURE=""
 for line in "${(@f)SIGNING_INFO}"; do
   case "$line" in Signature=*|Authority=*) SIGNATURE="${line#*=}"; break ;; esac

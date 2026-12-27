@@ -1,6 +1,9 @@
 import AppKit
 import SoundcoreKit
 import SwiftUI
+#if KYOMEI_SPARKLE
+import Sparkle
+#endif
 
 @main
 struct SoundcoreMacApp: App {
@@ -64,6 +67,11 @@ struct SoundcoreMacApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static let controller = DeviceController()
+    #if KYOMEI_SPARKLE
+    static let updates = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
+    #else
+    static let updates = UpdateChecker()
+    #endif
     /// Set by a view that has SwiftUI's `openWindow`, since AppKit cannot open a `Window` scene.
     static var openMainWindow: (() -> Void)?
 
@@ -89,6 +97,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppAppearance.current.apply()
         Self.applyActivationPolicy(showInDock: UserDefaults.standard.object(forKey: "showInDock") as? Bool ?? true)
         Self.controller.start()
+        #if KYOMEI_SPARKLE
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: "SUEnableAutomaticChecks") == nil,
+           let automatic = defaults.object(forKey: "automaticUpdateChecks") as? Bool {
+            Self.updates.updater.automaticallyChecksForUpdates = automatic
+        }
+        Self.updates.startUpdater()
+        #else
+        Self.updates.start()
+        #endif
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

@@ -1,6 +1,10 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
+// Pass the merge option through the compiler driver on both SwiftPM and Xcode builds.
+let sparkleLinkerSettings: [LinkerSetting] = Context.environment["KYOMEI_MERGE_SPARKLE"] == "1"
+    ? [.unsafeFlags(["-Xlinker", "-merge_framework", "-Xlinker", "Sparkle"])] : []
+
 let package = Package(
     name: "SoundcoreMac",
     defaultLocalization: "en",
@@ -22,7 +26,7 @@ let package = Package(
                 .linkedFramework("IOBluetooth"),
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("WidgetKit"),
-            ]
+            ] + sparkleLinkerSettings
         ),
         // Desktop widget, packaged as an app extension inside the app bundle by scripts/build-app.sh.
         .executableTarget(

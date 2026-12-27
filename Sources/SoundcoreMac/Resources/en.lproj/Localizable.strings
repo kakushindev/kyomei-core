@@ -23,6 +23,8 @@
 "Audio" = "Audio";
 "Auto Play / Pause" = "Auto Play / Pause";
 "Auto Power Off" = "Auto Power Off";
+"Automatically Check for Updates" = "Automatically Check for Updates";
+"Automatically Download and Install Updates" = "Automatically Download and Install Updates";
 "Aware" = "Aware";
 "Bass Booster" = "Bass Booster";
 "Bass Reducer" = "Bass Reducer";
@@ -40,6 +42,10 @@
 "Caps the maximum output level." = "Caps the maximum output level.";
 "Car" = "Car";
 "Case" = "Case";
+"Check for Updates" = "Check for Updates";
+"Checking for updates…" = "Checking for updates…";
+"Checks GitHub daily. Automatic updates are installed when you quit Kyōmei." = "Checks GitHub daily. Automatic updates are installed when you quit Kyōmei.";
+"Checks GitHub once a day. Download and install updates manually." = "Checks GitHub once a day. Download and install updates manually.";
 "Choose Preset" = "Choose Preset";
 "Choosing an equalizer preset turns spatial audio off, the same as in the Soundcore app." = "Choosing an equalizer preset turns spatial audio off, the same as in the Soundcore app.";
 "Classical" = "Classical";
@@ -94,6 +100,7 @@
 "Jazz" = "Jazz";
 "Keeps bass full when the fit is loose." = "Keeps bass full when the fit is loose.";
 "Keyboard Shortcuts" = "Keyboard Shortcuts";
+"Kyōmei %@ is available" = "Kyōmei %@ is available";
 "Kyōmei is an independent open-source project by Kakushin. It is not affiliated with, endorsed by or sponsored by Anker Innovations or Soundcore." = "Kyōmei is an independent open-source project by Kakushin. It is not affiliated with, endorsed by or sponsored by Anker Innovations or Soundcore.";
 "Kyōmei, resonance" = "Kyōmei, resonance";
 "L" = "L";
@@ -138,6 +145,7 @@
 "Open Bluetooth Settings" = "Open Bluetooth Settings";
 "Open at Login" = "Open at Login";
 "Open source by %@." = "Open source by %@.";
+"Open the menu bar to view the release on GitHub." = "Open the menu bar to view the release on GitHub.";
 "Outdoor" = "Outdoor";
 "Overview" = "Overview";
 "Paired" = "Paired";
@@ -223,6 +231,9 @@
 "Turn Off After" = "Turn Off After";
 "Turn on Bluetooth to control your headphones." = "Turn on Bluetooth to control your headphones.";
 "Unsupported model" = "Unsupported model";
+"Up to date" = "Up to date";
+"Update check failed" = "Update check failed";
+"View %@" = "View %@";
 "Virtual 3D sound stage." = "Virtual 3D sound stage.";
 "Virtual surround that places sound around you." = "Virtual surround that places sound around you.";
 "Vocal Mode" = "Vocal Mode";
