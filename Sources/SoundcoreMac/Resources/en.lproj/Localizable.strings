@@ -24,6 +24,7 @@
 "Auto Play / Pause" = "Auto Play / Pause";
 "Auto Power Off" = "Auto Power Off";
 "Automatically Check for Updates" = "Automatically Check for Updates";
+"Automatically Download and Install Updates" = "Automatically Download and Install Updates";
 "Aware" = "Aware";
 "Bass Booster" = "Bass Booster";
 "Bass Reducer" = "Bass Reducer";
@@ -43,6 +44,7 @@
 "Case" = "Case";
 "Check for Updates" = "Check for Updates";
 "Checking for updates…" = "Checking for updates…";
+"Checks GitHub daily. Automatic updates are installed when you quit Kyōmei." = "Checks GitHub daily. Automatic updates are installed when you quit Kyōmei.";
 "Checks GitHub once a day. Download and install updates manually." = "Checks GitHub once a day. Download and install updates manually.";
 "Choose Preset" = "Choose Preset";
 "Choosing an equalizer preset turns spatial audio off, the same as in the Soundcore app." = "Choosing an equalizer preset turns spatial audio off, the same as in the Soundcore app.";

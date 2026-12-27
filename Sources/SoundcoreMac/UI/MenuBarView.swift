@@ -1,5 +1,8 @@
 import SoundcoreKit
 import SwiftUI
+#if KYOMEI_SPARKLE
+import Sparkle
+#endif
 
 struct MenuBarLabel: View {
     @Environment(DeviceController.self) private var controller
@@ -15,10 +18,12 @@ struct MenuBarLabel: View {
             } else {
                 Image(systemName: symbol).opacity(0.5)
             }
+            #if !KYOMEI_SPARKLE
             if let tag = AppDelegate.updates.availableTag {
                 Image(systemName: "arrow.down.circle")
                     .accessibilityLabel(localized("Kyōmei \(tag) is available"))
             }
+            #endif
         }
         // The menu bar label always exists, so it lends `openWindow` to AppKit code.
         .onAppear { AppDelegate.openMainWindow = { [openWindow] in openWindow(id: "main") } }
@@ -173,6 +178,39 @@ struct MenuBarView: View {
     }
 }
 
+#if KYOMEI_SPARKLE
+private struct UpdateControls: View {
+    private let updater = AppDelegate.updates.updater
+    @ViewState private var canCheck = false
+
+    var body: some View {
+        Button(localized("Check for Updates")) { updater.checkForUpdates() }
+            .disabled(!canCheck)
+            .onReceive(updater.publisher(for: \.canCheckForUpdates)) { canCheck = $0 }
+    }
+}
+
+private struct UpdateSettings: View {
+    private let updater = AppDelegate.updates.updater
+    @ViewState private var automatic = false
+    @ViewState private var downloads = false
+
+    var body: some View {
+        Section {
+            Toggle(localized("Automatically Check for Updates"), isOn: Binding(
+                get: { automatic }, set: { updater.automaticallyChecksForUpdates = $0 }))
+                .onReceive(updater.publisher(for: \.automaticallyChecksForUpdates)) { automatic = $0 }
+            Toggle(localized("Automatically Download and Install Updates"), isOn: Binding(
+                get: { downloads }, set: { updater.automaticallyDownloadsUpdates = $0 }))
+                .disabled(!automatic)
+                .onReceive(updater.publisher(for: \.automaticallyDownloadsUpdates)) { downloads = $0 }
+            UpdateControls()
+        } footer: {
+            Text(localized("Checks GitHub daily. Automatic updates are installed when you quit Kyōmei."))
+        }
+    }
+}
+#else
 private struct UpdateControls: View {
     private let updates = AppDelegate.updates
 
@@ -200,8 +238,21 @@ private struct UpdateControls: View {
     }
 }
 
-struct AppSettingsView: View {
+private struct UpdateSettings: View {
     @Bindable private var updates = AppDelegate.updates
+
+    var body: some View {
+        Section {
+            Toggle(localized("Automatically Check for Updates"), isOn: $updates.automatic)
+            UpdateControls()
+        } footer: {
+            Text(localized("Checks GitHub once a day. Download and install updates manually."))
+        }
+    }
+}
+#endif
+
+struct AppSettingsView: View {
     @Environment(DeviceController.self) private var controller
     @AppStorage("showBatteryInMenuBar") private var showBattery = true
     @AppStorage("showInDock") private var showInDock = true
@@ -243,12 +294,7 @@ struct AppSettingsView: View {
             } footer: {
                 Text(localized("Notifies you once when a battery drops to 20%."))
             }
-            Section {
-                Toggle(localized("Automatically Check for Updates"), isOn: $updates.automatic)
-                UpdateControls()
-            } footer: {
-                Text(localized("Checks GitHub once a day. Download and install updates manually."))
-            }
+            UpdateSettings()
             Section(localized("Keyboard Shortcuts")) {
                 LabeledContent(localized("Noise Cancelling"), value: "⌘1")
                 LabeledContent(localized("Transparency"), value: "⌘2")

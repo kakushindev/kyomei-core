@@ -47,14 +47,31 @@ LOAD_COMMANDS="$(otool -l "$WIDGET_EXE")"
 WIDGET_ENTITLEMENTS="$(codesign -d --entitlements - "$WIDGET" 2>/dev/null || true)"
 [[ "$WIDGET_ENTITLEMENTS" == *com.apple.security.app-sandbox* ]] || fail "widget is not sandboxed; WidgetKit will not load it"
 
-# Only system frameworks and the Swift runtime may be linked.
+# Only configured builds may link the embedded updater.
+sparkle=false
+if [[ -n "$(read_key "$PLIST" SUFeedURL)" ]]; then
+  [[ "$(read_key "$PLIST" SUFeedURL)" == https://github.com/*/releases/latest/download/appcast.xml ]] || fail "unexpected update feed"
+  [[ -n "$(read_key "$PLIST" SUPublicEDKey)" ]] || fail "missing Sparkle public key"
+  for key in SUVerifyUpdateBeforeExtraction SURequireSignedFeed SURequireFeedBundleIdentifier; do
+    [[ "$(read_key "$PLIST" "$key")" == true ]] || fail "missing $key"
+  done
+  [[ "$(read_key "$PLIST" SUSignedFeedFailureExpirationInterval)" == 0 ]] || fail "feed signature failures must not expire"
+  codesign --verify --deep --strict "$APP/Contents/Frameworks/Sparkle.framework" || fail "invalid Sparkle signature"
+  sparkle=true
+fi
+linked=false
 # Dependency lines are indented; universal binaries add an unindented header per architecture.
 for line in "${(@f)$(otool -L "$EXE")}"; do
   [[ "$line" == [[:space:]]* ]] || continue
   lib="${${(z)line}[1]}"
+  if [[ "$lib" == @rpath/Sparkle.framework/Versions/B/Sparkle ]]; then
+    linked=true
+    continue
+  fi
   [[ "$lib" == /System/Library/* || "$lib" == /usr/lib/* ]] || fail "unexpected dynamic dependency: $lib"
 done
 
+[[ "$linked" == "$sparkle" ]] || fail "Sparkle linkage and feed configuration disagree"
 codesign --verify --strict "$APP" || fail "code signature invalid"
 SIGNING_INFO="$(codesign -dv "$APP" 2>&1 || true)"
 SIGNATURE=""

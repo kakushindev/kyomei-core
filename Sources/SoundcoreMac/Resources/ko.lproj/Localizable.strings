@@ -24,6 +24,7 @@
 "Auto Play / Pause" = "자동 재생 / 일시 정지";
 "Auto Power Off" = "자동 전원 끄기";
 "Automatically Check for Updates" = "자동으로 업데이트 확인";
+"Automatically Download and Install Updates" = "업데이트 자동 다운로드 및 설치";
 "Aware" = "주변음 허용";
 "Bass Booster" = "저음 강화";
 "Bass Reducer" = "저음 감소";
@@ -43,6 +44,7 @@
 "Case" = "케이스";
 "Check for Updates" = "업데이트 확인";
 "Checking for updates…" = "업데이트 확인 중…";
+"Checks GitHub daily. Automatic updates are installed when you quit Kyōmei." = "매일 GitHub에서 새 버전을 확인합니다. 자동 업데이트는 Kyōmei를 종료할 때 설치됩니다.";
 "Checks GitHub once a day. Download and install updates manually." = "하루에 한 번 GitHub에서 새 버전을 확인합니다. 다운로드와 설치는 직접 진행하세요.";
 "Choose Preset" = "프리셋 선택";
 "Choosing an equalizer preset turns spatial audio off, the same as in the Soundcore app." = "Soundcore 앱과 마찬가지로 이퀄라이저 프리셋을 선택하면 공간 음향이 꺼집니다.";

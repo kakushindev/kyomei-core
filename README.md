@@ -42,7 +42,11 @@ checked against recorded packets only; see the table below.
 Kyōmei checks GitHub for a new stable release once a day while the app is running.
 Turn off **Automatically Check for Updates** in Settings to stop these requests.
 You can still choose **Check for Updates** in Settings or the menu bar.
-When a newer version is available, select its version number to read the release notes
+On builds with Sparkle, you can read the changes and choose **Install Update**,
+then **Install and Relaunch**. Turn on **Automatically Download and Install Updates**
+in Settings to install updates when you quit. This option is off by default.
+
+On builds without Sparkle, select the new version number to read the release notes
 and download the DMG. Follow the installation steps above to install it.
 
 ### Desktop widget
@@ -113,6 +117,26 @@ built ad-hoc signed and its notes say so. Nothing is published from pull request
 Signing secrets (optional): `MACOS_CERTIFICATE_P12_BASE64`, `MACOS_CERTIFICATE_PASSWORD`,
 variable `MACOS_SIGNING_IDENTITY`; notarization: `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD`.
 Never commit certificates.
+
+### Optional in-app updates
+
+The default build keeps the manual download flow. To enable [Sparkle](https://sparkle-project.org/documentation/)
+on a release channel, configure Developer ID signing and notarization first.
+
+1. Run `scripts/build-sparkle.sh` and `build/sparkle/bin/generate_keys --account kyomei` on a trusted Mac.
+   Use a distinct account for each independent publisher.
+2. Store the public key as the repository variable `SPARKLE_PUBLIC_KEY`. Export the private key
+   with `build/sparkle/bin/generate_keys --account kyomei -x <secure-path>` outside the checkout.
+   Save its contents as the Actions secret `SPARKLE_PRIVATE_KEY`. Keep an offline backup.
+3. Publish a new stable tag through the release workflow. Users install the first enabled
+   build manually. Subsequent updates use the same repository's `releases/latest/download/appcast.xml`.
+   Keep publishing the feed and keep the workflow build number increasing.
+
+The workflow signs the final DMG and the feed with embedded change notes before publishing.
+Clients require the signed feed, matching bundle identifier and a valid signature before
+extraction. Signature failures do not expire. Losing the key requires a manual reinstall.
+Forks should use their own keys and repository. For a local signed build, pass the public
+key, `GITHUB_REPOSITORY=owner/repo`, `KYOMEI_BUILD` and `CODESIGN_IDENTITY` to the build script.
 
 ## Website
 

@@ -47,6 +47,9 @@ jobs:
       - name: Package and verify DMG
         run: ./scripts/package-dmg.sh build/Kyomei.app build/dist
 
+      - name: Compile optional Sparkle integration
+        run: ./scripts/build-sparkle.sh --arch arm64 --arch x86_64
+
       - name: Upload CI build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
