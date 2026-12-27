@@ -52,24 +52,25 @@ struct OverviewView: View {
     }
 
     private func subtitle(_ s: DeviceState) -> String {
-        var parts = [s.model.displayName]
-        if let tws = s.tws { parts.append(tws.isConnected ? "Both earbuds" : "Single earbud") }
-        if s.flags[.ldac] == true { parts.append("LDAC") }
-        return parts.joined(separator: " · ")
+        let name = s.model.displayName
+        let ldac = s.flags[.ldac] == true
+        guard let tws = s.tws else { return ldac ? localized("\(name) · LDAC") : name }
+        let earbuds = tws.isConnected ? localized("Both earbuds") : localized("Single earbud")
+        return ldac ? localized("\(name) · \(earbuds) · LDAC") : localized("\(name) · \(earbuds)")
     }
 
     private func equalizerCard(_ eq: EqualizerState, _ s: DeviceState) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            PanelTitle(title: "Equalizer", symbol: "slider.vertical.3", trailing: controller.equalizerName(s))
+            PanelTitle(title: localized("Equalizer"), symbol: "slider.vertical.3", trailing: controller.equalizerName(s))
             EqualizerCurve(tenths: eq.visible, tint: s.soundModes?.ambient.tint ?? .accentColor)
                 .frame(height: 84)
             if let presets = controller.profile?.equalizer?.presets {
                 Menu {
                     ForEach(presets) { preset in
-                        Button(preset.name) { controller.selectPreset(preset) }
+                        Button(localized.name(preset.name)) { controller.selectPreset(preset) }
                     }
                 } label: {
-                    Label("Choose Preset", systemImage: "music.note.list")
+                    Label(localized("Choose Preset"), systemImage: "music.note.list")
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
@@ -83,10 +84,10 @@ struct OverviewView: View {
     private func quickSettings(_ s: DeviceState, _ p: DeviceProfile) -> some View {
         let quick = p.flags.filter { [.ldac, .gamingMode, .surroundSound, .wearingDetection, .touchLock].contains($0) }.prefix(3)
         return VStack(alignment: .leading, spacing: 12) {
-            PanelTitle(title: "Quick Settings", symbol: "switch.2")
+            PanelTitle(title: localized("Quick Settings"), symbol: "switch.2")
             if let spatial = s.spatialAudio {
                 Toggle(isOn: Binding(get: { spatial.isEnabled }, set: { controller.setSpatialAudio(enabled: $0) })) {
-                    Label("Spatial Audio", systemImage: "dot.radiowaves.left.and.right")
+                    Label(localized("Spatial Audio"), systemImage: "dot.radiowaves.left.and.right")
                 }
             }
             ForEach(Array(quick)) { flag in
@@ -96,7 +97,7 @@ struct OverviewView: View {
             }
             if let dual = s.dualConnections, p.hasDualConnections {
                 Toggle(isOn: Binding(get: { dual }, set: { controller.setDualConnections($0) })) {
-                    Label("Multipoint", systemImage: "laptopcomputer.and.iphone")
+                    Label(localized("Multipoint"), systemImage: "laptopcomputer.and.iphone")
                 }
             }
             Spacer(minLength: 0)
@@ -109,10 +110,10 @@ struct OverviewView: View {
 
     private func infoCard(_ s: DeviceState, _ p: DeviceProfile) -> some View {
         Grid(alignment: .leading, horizontalSpacing: 28, verticalSpacing: 9) {
-            info("Model", "\(s.model.displayName) (\(s.model.rawValue))")
-            info("Firmware", s.firmware ?? "—")
-            info("Serial Number", s.serialNumber ?? "—")
-            info("Bluetooth Address", controller.endpoint?.address.uppercased() ?? "—")
+            info(localized("Model"), "\(s.model.displayName) (\(s.model.rawValue))")
+            info(localized("Firmware"), s.firmwareLabel)
+            info(localized("Serial Number"), s.serialNumber ?? "—")
+            info(localized("Bluetooth Address"), controller.endpoint?.address.uppercased() ?? "—")
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -19,15 +19,15 @@ struct EqualizerView: View {
                     VStack(spacing: 14) {
                         HStack(alignment: .top) {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(controller.equalizerName(s) ?? "Equalizer").font(.title3.weight(.semibold))
+                                Text(controller.equalizerName(s) ?? localized("Equalizer")).font(.title3.weight(.semibold))
                                     .contentTransition(.opacity)
                                 Text(hint(s, spec, locked: locked)).font(.callout).foregroundStyle(.secondary)
                             }
                             Spacer()
                             if spec.allowsCustom {
-                                Button("Reset") { commit(Array(repeating: 0, count: 8)) }
+                                Button(localized("Reset")) { commit(Array(repeating: 0, count: 8)) }
                                     .disabled(!editable || (bands.allSatisfy { $0 == 0 } && eq.isCustom))
-                                Button("Save…") {
+                                Button(localized("Save…")) {
                                     profileName = ""
                                     showingSave = true
                                 }
@@ -64,7 +64,7 @@ struct EqualizerView: View {
 
                     if spec.allowsCustom, !controller.customProfiles.profiles.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("My Profiles").font(.headline)
+                            Text(localized("My Profiles")).font(.headline)
                             LazyVGrid(columns: columns, spacing: 8) {
                                 ForEach(controller.customProfiles.profiles) { profile in
                                     PresetChip(title: profile.name, tenths: profile.bands,
@@ -73,7 +73,7 @@ struct EqualizerView: View {
                                     }
                                     .disabled(!editable)
                                     .contextMenu {
-                                        Button("Delete", role: .destructive) { controller.customProfiles.delete(profile) }
+                                        Button(localized("Delete"), role: .destructive) { controller.customProfiles.delete(profile) }
                                     }
                                 }
                             }
@@ -81,10 +81,10 @@ struct EqualizerView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Presets").font(.headline)
+                        Text(localized("Presets")).font(.headline)
                         LazyVGrid(columns: columns, spacing: 8) {
                             ForEach(spec.presets) { preset in
-                                PresetChip(title: preset.name, tenths: Array(preset.bands.prefix(8)),
+                                PresetChip(title: localized.name(preset.name), tenths: Array(preset.bands.prefix(8)),
                                            isSelected: !eq.isCustom && eq.presetID == preset.id) {
                                     controller.selectPreset(preset)
                                 }
@@ -103,13 +103,13 @@ struct EqualizerView: View {
             }
             .sheet(isPresented: $showingSave) {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("Save Custom EQ").font(.headline)
-                    TextField("Profile name", text: $profileName).frame(width: 260)
+                    Text(localized("Save Custom EQ")).font(.headline)
+                    TextField(localized("Profile name"), text: $profileName).frame(width: 260)
                         .onSubmit(saveProfile)
                     HStack {
                         Spacer()
-                        Button("Cancel", role: .cancel) { showingSave = false }
-                        Button("Save", action: saveProfile)
+                        Button(localized("Cancel"), role: .cancel) { showingSave = false }
+                        Button(localized("Save"), action: saveProfile)
                             .keyboardShortcut(.defaultAction)
                             .disabled(profileName.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
@@ -120,10 +120,10 @@ struct EqualizerView: View {
     }
 
     private func hint(_ s: DeviceState, _ spec: EqualizerSpec, locked: Bool) -> String {
-        if locked { return "Put both earbuds in to change the equalizer." }
-        if !spec.allowsCustom { return "This model only supports the built-in presets." }
-        if s.spatialAudio?.isEnabled == true { return "Spatial audio is on. Changing the EQ turns it off." }
-        return "Drag a band to shape your sound. Double-click a band to reset it."
+        if locked { return localized("Put both earbuds in to change the equalizer.") }
+        if !spec.allowsCustom { return localized("This model only supports the built-in presets.") }
+        if s.spatialAudio?.isEnabled == true { return localized("Spatial audio is on. Changing the EQ turns it off.") }
+        return localized("Drag a band to shape your sound. Double-click a band to reset it.")
     }
 
     private func saveProfile() {

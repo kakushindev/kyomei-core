@@ -13,10 +13,10 @@ enum TransportError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .openFailed(let r): "Could not open the control channel (0x\(String(UInt32(bitPattern: r), radix: 16)))."
-        case .notOpen: "The headphones are not connected."
-        case .writeFailed(let r): "Bluetooth write failed (0x\(String(UInt32(bitPattern: r), radix: 16)))."
-        case .timedOut(let c): "The headphones did not answer command \(c)."
+        case .openFailed(let r): localized("Could not open the control channel (0x\(String(UInt32(bitPattern: r), radix: 16))).")
+        case .notOpen: localized("The headphones are not connected.")
+        case .writeFailed(let r): localized("Bluetooth write failed (0x\(String(UInt32(bitPattern: r), radix: 16))).")
+        case .timedOut(let c): localized("The headphones did not answer command \(c.description).")
         }
     }
 }

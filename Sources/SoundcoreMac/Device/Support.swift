@@ -61,10 +61,10 @@ final class BatteryMonitor {
 
     func update(state: DeviceState, deviceName: String) {
         if let right = state.right {
-            check("left", state.left, deviceName: deviceName, part: "Left earbud")
-            check("right", right, deviceName: deviceName, part: "Right earbud")
+            check("left", state.left, deviceName: deviceName, part: localized("Left earbud"))
+            check("right", right, deviceName: deviceName, part: localized("Right earbud"))
         } else {
-            check("main", state.left, deviceName: deviceName, part: "Battery")
+            check("main", state.left, deviceName: deviceName, part: localized("Battery"))
         }
     }
 
@@ -75,7 +75,7 @@ final class BatteryMonitor {
         }
         guard isEnabled, !warned.contains(key) else { return }
         warned.insert(key)
-        Task { await post(title: "\(deviceName) battery low", body: "\(part) is at \(battery.percent)%.") }
+        Task { await post(title: localized("\(deviceName) battery low"), body: localized("\(part) is at \(battery.percent)%.")) }
     }
 
     private func post(title: String, body: String) async {
@@ -98,19 +98,21 @@ final class WidgetBridge {
     private var last: WidgetSnapshot?
     private var reloadTask: Task<Void, Never>?
 
-    func publish(state: DeviceState?, profile: DeviceProfile?, name: String, equalizerName: String?) {
+    func publish(state: DeviceState?, profile: DeviceProfile?, name: String, equalizer: (name: String, isKey: Bool)?) {
         func level(_ b: Battery?) -> WidgetSnapshot.Level? { b.map { .init(percent: $0.percent, isCharging: $0.isCharging) } }
         var snapshot = WidgetSnapshot(
             deviceName: name, isConnected: state != nil, isHeadphones: state?.model.isHeadphones ?? false,
             left: level(state?.left), right: level(state?.right), caseLevel: level(state?.caseBattery),
             ambientMode: state?.soundModes?.ambient.rawValue,
             availableModes: profile?.soundModes?.ambientModes.map(\.rawValue) ?? [],
-            equalizerName: equalizerName, updated: .now)
+            equalizerName: equalizer?.name, updated: .now, equalizerNameIsKey: equalizer?.isKey)
         if state == nil, let last {
             // Keep the last known levels so the widget can show them greyed out.
-            snapshot = WidgetSnapshot(deviceName: last.deviceName, isConnected: false, isHeadphones: last.isHeadphones,
-                                      left: last.left, right: last.right, caseLevel: last.caseLevel, ambientMode: nil,
-                                      availableModes: [], equalizerName: last.equalizerName, updated: .now)
+            snapshot = last
+            snapshot.isConnected = false
+            snapshot.ambientMode = nil
+            snapshot.availableModes = []
+            snapshot.updated = .now
         }
         var comparable = snapshot
         comparable.updated = last?.updated ?? snapshot.updated

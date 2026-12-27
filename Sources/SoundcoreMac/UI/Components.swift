@@ -117,8 +117,15 @@ struct BatteryTile: View {
         .inset()
         .animation(.smooth(duration: 0.6), value: battery?.percent)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(label) battery \(battery.map { "\($0.percent) percent" } ?? "unavailable")\(battery?.isCharging == true ? ", charging" : "")")
+        .accessibilityLabel(batteryDescription(label, battery))
     }
+}
+
+private func batteryDescription(_ label: String, _ battery: Battery?) -> String {
+    guard let battery else { return localized("\(label) unavailable") }
+    return battery.isCharging
+        ? localized("\(label) \(battery.percent) percent, charging")
+        : localized("\(label) \(battery.percent) percent")
 }
 
 /// Compact readout for the menu bar panel.
@@ -137,6 +144,9 @@ struct BatteryChip: View {
                 .contentTransition(.numericText())
         }
         .frame(maxWidth: .infinity)
+        .lineLimit(1).minimumScaleFactor(0.85)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(batteryDescription(label, battery))
     }
 
     private var symbolName: String {
@@ -158,13 +168,13 @@ struct BatteryRow: View {
     var body: some View {
         HStack(spacing: 10) {
             if let right = state.right {
-                BatteryTile(battery: state.left, symbol: "airpod.left", label: "Left")
-                BatteryTile(battery: right, symbol: "airpod.right", label: "Right")
+                BatteryTile(battery: state.left, symbol: "airpod.left", label: localized("Left"))
+                BatteryTile(battery: right, symbol: "airpod.right", label: localized("Right"))
             } else {
-                BatteryTile(battery: state.left, symbol: "headphones", label: "Battery")
+                BatteryTile(battery: state.left, symbol: "headphones", label: localized("Battery"))
             }
             if let c = state.caseBattery {
-                BatteryTile(battery: c, symbol: "earbuds.case", label: "Case")
+                BatteryTile(battery: c, symbol: "earbuds.case", label: localized("Case"))
             }
         }
     }
@@ -422,8 +432,8 @@ struct BandSlider: View {
         }
         .opacity(isEnabled ? 1 : 0.5)
         .accessibilityElement()
-        .accessibilityLabel("\(formatFrequency(frequency)) hertz")
-        .accessibilityValue("\(formatDecibels(tenths)) decibels")
+        .accessibilityLabel(localized("\(formatFrequency(frequency)) hertz"))
+        .accessibilityValue(localized("\(formatDecibels(tenths)) decibels"))
         .accessibilityAdjustableAction { direction in
             guard isEnabled else { return }
             switch direction {
