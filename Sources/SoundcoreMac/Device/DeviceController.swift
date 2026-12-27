@@ -128,7 +128,11 @@ final class DeviceController: NSObject {
             publishWidget()
             return
         }
-        if status == .connected, connection?.isOpen == true, endpoint?.address == candidate.address { return }
+        if connection?.isOpen == true, endpoint?.address == candidate.address {
+            if status == .connected { return }
+            // Keep the model picker on screen; only an explicit choice should retry an unknown model.
+            if case .unsupported = status, !explicit { return }
+        }
         teardown()
         status = .connecting(candidate.name)
 
