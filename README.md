@@ -120,8 +120,13 @@ Never commit certificates.
 
 ### Optional in-app updates
 
-The default build keeps the manual download flow. To enable [Sparkle](https://sparkle-project.org/documentation/)
-on a release channel, configure Developer ID signing and notarization first.
+In-app updates work without an Apple Developer membership. Each publisher needs a free
+[Sparkle](https://sparkle-project.org/documentation/) signing key pair. Without a configured
+key, Kyōmei keeps the manual download flow.
+
+For ad hoc releases, use full Xcode 26 or later. The build merges Sparkle into the executable
+so hardened runtime and library validation stay enabled. macOS may still prompt on first
+launch of an unnotarized app. Developer ID signing and Apple notarization remain optional.
 
 1. Run `scripts/build-sparkle.sh` and `build/sparkle/bin/generate_keys --account kyomei` on a trusted Mac.
    Use a distinct account for each independent publisher.
@@ -135,8 +140,9 @@ on a release channel, configure Developer ID signing and notarization first.
 The workflow signs the final DMG and the feed with embedded change notes before publishing.
 Clients require the signed feed, matching bundle identifier and a valid signature before
 extraction. Signature failures do not expire. Losing the key requires a manual reinstall.
-Forks should use their own keys and repository. For a local signed build, pass the public
-key, `GITHUB_REPOSITORY=owner/repo`, `KYOMEI_BUILD` and `CODESIGN_IDENTITY` to the build script.
+Forks should use their own keys and repository. For a local build, pass `SPARKLE_PUBLIC_KEY`,
+`GITHUB_REPOSITORY=owner/repo` and an increasing `KYOMEI_BUILD` to `scripts/build-app.sh`.
+Set `CODESIGN_IDENTITY` only if you have an Apple signing identity.
 
 ## Website
 

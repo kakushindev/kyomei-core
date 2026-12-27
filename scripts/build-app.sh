@@ -9,7 +9,7 @@
 #   KYOMEI_BUILD       CFBundleVersion build number; defaults to 1
 #   KYOMEI_ARCHS       "arm64 x86_64" (default, universal) or a single arch
 #   CODESIGN_IDENTITY  e.g. "Developer ID Application: Name (TEAMID)"; ad hoc when unset
-#   SPARKLE_PUBLIC_KEY enable signed in-app updates for a Developer ID build
+#   SPARKLE_PUBLIC_KEY enable signed in-app updates (ad hoc builds need full Xcode)
 #   GITHUB_REPOSITORY  owner/repo hosting the matching signed releases
 set -euo pipefail
 
@@ -39,7 +39,6 @@ for arch in $ARCHS; do ARCH_FLAGS+=(--arch "$arch"); done
 
 echo "▸ Compiling $DISPLAY_NAME $VERSION ($BUILD_NUMBER) for ${ARCHS[*]}…"
 if [[ -n "${SPARKLE_PUBLIC_KEY:-}" ]]; then
-  [[ "$SIGN_IDENTITY" == "Developer ID Application:"* ]] || { echo "Sparkle needs Developer ID signing" >&2; exit 1; }
   [[ "$SPARKLE_PUBLIC_KEY" =~ '^[A-Za-z0-9+/]{43}=$' ]] || { echo "Invalid Sparkle public key" >&2; exit 1; }
   [[ "${GITHUB_REPOSITORY:-}" =~ '^[[:alnum:]-]+/[[:alnum:]_.-]+$' ]] || { echo "Set GITHUB_REPOSITORY to owner/repo" >&2; exit 1; }
   scripts/build-sparkle.sh $ARCH_FLAGS
@@ -122,8 +121,14 @@ if [[ -n "${SPARKLE_PUBLIC_KEY:-}" ]]; then
   # The host is not sandboxed and does not use Sparkle's optional XPC services.
   version="$framework/Versions/B"
   rm -rf "$version/XPCServices" "$framework/XPCServices"
+  timestamp=(--timestamp)
+  if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    # Keep the framework's UI resources and installer helpers for the merged code.
+    rm "$version/Sparkle" "$framework/Sparkle"
+    timestamp=()
+  fi
   for component in "$version/Autoupdate" "$version/Updater.app" "$framework"; do
-    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$component"
+    codesign --force --options runtime $timestamp --sign "$SIGN_IDENTITY" "$component"
   done
 fi
 

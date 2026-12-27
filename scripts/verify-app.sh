@@ -71,9 +71,17 @@ for line in "${(@f)$(otool -L "$EXE")}"; do
   [[ "$lib" == /System/Library/* || "$lib" == /usr/lib/* ]] || fail "unexpected dynamic dependency: $lib"
 done
 
-[[ "$linked" == "$sparkle" ]] || fail "Sparkle linkage and feed configuration disagree"
 codesign --verify --strict "$APP" || fail "code signature invalid"
 SIGNING_INFO="$(codesign -dv "$APP" 2>&1 || true)"
+if [[ "$sparkle" == true && "$SIGNING_INFO" == *Signature=adhoc* ]]; then
+  [[ "$linked" == false && "$SIGNING_INFO" == *runtime* ]] || fail "ad hoc updates require merged Sparkle and hardened runtime"
+  for arch in ${=ARCHS}; do
+    symbols="$(nm -arch "$arch" -gU "$EXE")"
+    [[ "$symbols" == *'_OBJC_CLASS_$_SPUUpdater'* ]] || fail "missing merged updater for $arch"
+  done
+else
+  [[ "$linked" == "$sparkle" ]] || fail "Sparkle linkage and feed configuration disagree"
+fi
 SIGNATURE=""
 for line in "${(@f)SIGNING_INFO}"; do
   case "$line" in Signature=*|Authority=*) SIGNATURE="${line#*=}"; break ;; esac

@@ -165,15 +165,12 @@ jobs:
           SIGNING: ${{ steps.status.outputs.signing }}
         run: ./scripts/release-notes.sh "v$VERSION" "$SIGNING" "build/dist/Kyomei-$VERSION-macOS.dmg" > build/dist/RELEASE_NOTES.md
 
-      - name: Sign in-app updates after stapling
+      - name: Sign the final in-app update
         if: vars.SPARKLE_PUBLIC_KEY != ''
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-          NOTARIZED: ${{ steps.notarize.outputs.notarized }}
           VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          [[ "$NOTARIZED" == true ]] || { echo "::error::Sparkle releases require notarization"; exit 1; }
-          ./scripts/create-appcast.sh "$VERSION"
+        run: ./scripts/create-appcast.sh "$VERSION"
 
       - name: Remove temporary keychain
         if: always()
