@@ -35,5 +35,6 @@ let package = Package(
             ]
         ),
         .testTarget(name: "SoundcoreKitTests", dependencies: ["SoundcoreKit"]),
+        .testTarget(name: "SoundcoreMacTests", dependencies: ["SoundcoreMac", "SoundcoreKit"]),
     ]
 )

@@ -58,8 +58,10 @@ final class DeviceController: NSObject {
 
     #if DEBUG
     /// Populates the controller without Bluetooth, for offscreen snapshot rendering.
-    func loadPreview(state: DeviceState, endpoint: SoundcoreEndpoint) {
+    func loadPreview(state: DeviceState, endpoint: SoundcoreEndpoint,
+                     disconnectNotification: IOBluetoothUserNotification? = nil) {
         isPreview = true
+        self.disconnectNotification = disconnectNotification
         self.profile = DeviceProfile.profile(for: state.model)
         self.state = state
         self.endpoint = endpoint
@@ -110,6 +112,7 @@ final class DeviceController: NSObject {
     }
 
     private func connectNow(explicit: Bool) async {
+        guard !Task.isCancelled, !isPreview else { return }
         guard IOBluetoothHostController.default()?.powerState == kBluetoothHCIPowerStateON else {
             status = .bluetoothOff
             publishWidget()
@@ -125,7 +128,7 @@ final class DeviceController: NSObject {
             publishWidget()
             return
         }
-        if connection?.isOpen == true, endpoint?.address == candidate.address { return }
+        if status == .connected, connection?.isOpen == true, endpoint?.address == candidate.address { return }
         teardown()
         status = .connecting(candidate.name)
 
@@ -134,7 +137,9 @@ final class DeviceController: NSObject {
             _ = await BasebandConnector.open(device)
             guard !Task.isCancelled else { return }
         }
-        guard let target = await DeviceDiscovery.endpoint(for: device) else {
+        let resolved = await DeviceDiscovery.endpoint(for: device)
+        guard !Task.isCancelled else { return }
+        guard let target = resolved else {
             status = device.isConnected() ? .unsupported(name: candidate.name) : .failed("\(candidate.name) is not in range.")
             return
         }
@@ -147,6 +152,7 @@ final class DeviceController: NSObject {
         connection = conn
         do {
             try await conn.open()
+            guard !Task.isCancelled else { return }
             let response = try await conn.request(Commands.requestState())
             guard !Task.isCancelled else { return }
             guard let (profile, parsed) = resolveProfile(for: target, body: response.body) else {
@@ -157,6 +163,7 @@ final class DeviceController: NSObject {
             if profile.requestsLdac, let ldac = try? await conn.request(Commands.requestLdacState()), let on = ldac.body.first {
                 state.flags[.ldac] = on != 0
             }
+            guard !Task.isCancelled else { return }
             self.profile = profile
             self.state = state
             status = .connected
@@ -219,27 +226,37 @@ final class DeviceController: NSObject {
 
     private func scheduleReconnect(after seconds: Double) {
         connectTask?.cancel()
-        connectTask = Task {
+        connectTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }
-            await self.connectNow(explicit: false)
+            await self?.connectNow(explicit: false)
         }
     }
 
-    @objc private func deviceDidConnect(_ notification: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        reloadPairedDevices()
-        guard status != .connected else { return }
-        scheduleReconnect(after: 2)
+    // IOBluetooth can enter these selectors off-main. Queue both in delivery order.
+    @objc nonisolated private func deviceDidConnect(_ notification: IOBluetoothUserNotification, device: IOBluetoothDevice) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.reloadPairedDevices()
+            guard self.status != .connected else { return }
+            self.scheduleReconnect(after: 2)
+        }
     }
 
-    @objc private func deviceDidDisconnect(_ notification: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        guard device.addressString == endpoint?.address else { return }
-        teardown()
-        status = .noDevice
-        reloadPairedDevices()
-        publishWidget()
-        // Another Soundcore device may still be connected.
-        scheduleReconnect(after: 1)
+    @objc nonisolated private func deviceDidDisconnect(_ notification: IOBluetoothUserNotification, device: IOBluetoothDevice) {
+        guard let address = device.addressString else { return }
+        let registration = ObjectIdentifier(notification)
+        DispatchQueue.main.async { [weak self] in
+            // A newer session may already be using the same address.
+            guard let self, let current = self.disconnectNotification,
+                  ObjectIdentifier(current) == registration, address == self.endpoint?.address else { return }
+            self.teardown()
+            self.status = .noDevice
+            self.reloadPairedDevices()
+            self.publishWidget()
+            // Another Soundcore device may still be connected.
+            self.scheduleReconnect(after: 1)
+        }
     }
 
     // MARK: - Inbound
@@ -269,6 +286,7 @@ final class DeviceController: NSObject {
     }
 
     private func publishWidget() {
+        guard !isPreview else { return }
         widget.publish(state: status == .connected ? state : nil, profile: profile, name: deviceName,
                        equalizerName: state.flatMap(equalizerName))
     }
