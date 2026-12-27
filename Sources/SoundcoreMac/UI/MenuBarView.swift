@@ -15,6 +15,10 @@ struct MenuBarLabel: View {
             } else {
                 Image(systemName: symbol).opacity(0.5)
             }
+            if let tag = AppDelegate.updates.availableTag {
+                Image(systemName: "arrow.down.circle")
+                    .accessibilityLabel(localized("Kyōmei \(tag) is available"))
+            }
         }
         // The menu bar label always exists, so it lends `openWindow` to AppKit code.
         .onAppear { AppDelegate.openMainWindow = { [openWindow] in openWindow(id: "main") } }
@@ -95,6 +99,7 @@ struct MenuBarView: View {
             if controller.pairedDevices.count > 1 { DeviceSwitcher(compact: true) }
 
             Divider()
+            UpdateControls()
 
             HStack {
                 Button(localized("Open \(Brand.name)")) {
@@ -168,7 +173,35 @@ struct MenuBarView: View {
     }
 }
 
+private struct UpdateControls: View {
+    private let updates = AppDelegate.updates
+
+    var body: some View {
+        HStack {
+            Button(localized("Check for Updates")) {
+                Task { await updates.check() }
+            }
+            .disabled(updates.isChecking)
+            Spacer()
+            if updates.isChecking {
+                ProgressView().controlSize(.small)
+                    .accessibilityLabel(localized("Checking for updates…"))
+            } else {
+                VStack(alignment: .trailing) {
+                    if let message = updates.message {
+                        Text(message).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let tag = updates.availableTag {
+                        Link(localized("View \(tag)"), destination: Brand.releases.appending(path: "tag/\(tag)"))
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct AppSettingsView: View {
+    @Bindable private var updates = AppDelegate.updates
     @Environment(DeviceController.self) private var controller
     @AppStorage("showBatteryInMenuBar") private var showBattery = true
     @AppStorage("showInDock") private var showInDock = true
@@ -209,6 +242,12 @@ struct AppSettingsView: View {
                     .onChange(of: notifications) { _, on in controller.batteryMonitor.isEnabled = on }
             } footer: {
                 Text(localized("Notifies you once when a battery drops to 20%."))
+            }
+            Section {
+                Toggle(localized("Automatically Check for Updates"), isOn: $updates.automatic)
+                UpdateControls()
+            } footer: {
+                Text(localized("Checks GitHub once a day. Download and install updates manually."))
             }
             Section(localized("Keyboard Shortcuts")) {
                 LabeledContent(localized("Noise Cancelling"), value: "⌘1")
