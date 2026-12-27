@@ -64,6 +64,7 @@ struct SoundcoreMacApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static let controller = DeviceController()
+    static let updates = UpdateChecker()
     /// Set by a view that has SwiftUI's `openWindow`, since AppKit cannot open a `Window` scene.
     static var openMainWindow: (() -> Void)?
 
@@ -89,6 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppAppearance.current.apply()
         Self.applyActivationPolicy(showInDock: UserDefaults.standard.object(forKey: "showInDock") as? Bool ?? true)
         Self.controller.start()
+        Self.updates.start()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

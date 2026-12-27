@@ -37,6 +37,14 @@ checked against recorded packets only; see the table below.
    this one app; there is no need to turn Gatekeeper off.
 4. Allow Bluetooth access when asked.
 
+### Updates
+
+Kyōmei checks GitHub for a new stable release once a day while the app is running.
+Turn off **Automatically Check for Updates** in Settings to stop these requests.
+You can still choose **Check for Updates** in Settings or the menu bar.
+When a newer version is available, select its version number to read the release notes
+and download the DMG. Follow the installation steps above to install it.
+
 ### Desktop widget
 
 Right-click the wallpaper → **Edit Widgets** → search **Kyōmei** → add the small size (battery
