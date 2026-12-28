@@ -195,7 +195,7 @@ struct MenuBarView: View {
             Label(title, systemImage: symbol)
                 .accessibilityHidden(true)
             Spacer()
-            Toggle(title, isOn: Binding(get: { enabled }, set: set))
+            Toggle(title, isOn: Binding(get: { enabled }, set: { set($0) }))
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
@@ -294,7 +294,7 @@ struct AppSettingsView: View {
                 .onChange(of: appearance) { _, value in AppDelegate.shared.applyAppearance(value) }
             }
             Section(localized("Startup and Visibility")) {
-                Toggle(localized("Open at Login"), isOn: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))
+                Toggle(localized("Open at Login"), isOn: Binding(get: { launchAtLogin }, set: { setLaunchAtLogin($0) }))
                 if let loginError {
                     Label(loginError, systemImage: "exclamationmark.circle")
                         .font(.caption)

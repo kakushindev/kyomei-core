@@ -166,20 +166,20 @@ struct SoundModesView: View {
         _ label: String, options: [Mode], selection: Mode, title: KeyPath<Mode, String>,
         set: @escaping @MainActor @Sendable (Mode) -> Void
     ) -> some View {
-        SettingsPicker(label, selection: Binding(get: { selection }, set: set)) {
+        SettingsPicker(label, selection: Binding(get: { selection }, set: { set($0) })) {
             ForEach(options) { mode in Text(mode[keyPath: title]).tag(mode) }
         }
     }
 
     private func toggle(_ title: String, _ detail: String?, _ value: Bool,
                         _ set: @escaping @MainActor @Sendable (Bool) -> Void) -> some View {
-        SettingsToggle(title: title, detail: detail, isOn: Binding(get: { value }, set: set))
+        SettingsToggle(title: title, detail: detail, isOn: Binding(get: { value }, set: { set($0) }))
     }
 
     private func levelPicker(_ title: String, value: UInt8, in range: ClosedRange<UInt8>,
                              set: @escaping @MainActor @Sendable (UInt8) -> Void) -> some View {
         SettingsPicker(title, selection: Binding(
-            get: { min(range.upperBound, max(range.lowerBound, value)) }, set: set
+            get: { min(range.upperBound, max(range.lowerBound, value)) }, set: { set($0) }
         )) {
             ForEach(Array(range), id: \.self) { level in
                 Text(level, format: .number).tag(level)
