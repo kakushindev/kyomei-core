@@ -567,9 +567,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
 @MainActor
 final class MainWindowController: NSWindowController, NSWindowDelegate {
     static let defaultSize = NSSize(width: 940, height: 680)
+    private let autosaveName: String
     private var onClose: (() -> Void)?
 
     init(controller: DeviceController, autosaveName: String = "KyomeiMainWindow", onClose: @escaping () -> Void) {
+        self.autosaveName = autosaveName
         self.onClose = onClose
 
         let window = NSWindow(
@@ -604,6 +606,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        // Save explicitly: AppKit does not autosave every resize, and dropping the content below
+        // must not overwrite the user's frame.
+        window?.saveFrame(usingName: autosaveName)
+        window?.setFrameAutosaveName("")
         window?.contentViewController = nil
         window?.contentView = nil
         window?.delegate = nil

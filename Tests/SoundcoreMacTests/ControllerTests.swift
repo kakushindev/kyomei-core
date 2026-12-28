@@ -28,8 +28,9 @@ import Testing
     resized.size = NSSize(width: 860, height: 600)
     window.setFrame(resized, display: false)
     first.close()
+    let saved = UserDefaults.standard.string(forKey: "NSWindow Frame \(name)")
 
     let (second, reopened) = try open()
-    #expect(reopened.frame.size == resized.size)
+    #expect(reopened.frame.size == resized.size, "saved: \(saved ?? "nothing"), screen: \(String(describing: NSScreen.main?.visibleFrame))")
     second.close()
 }
