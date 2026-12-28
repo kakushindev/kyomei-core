@@ -14,19 +14,19 @@ enum TransportError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .openFailed(let r): "Could not open the control channel (0x\(String(UInt32(bitPattern: r), radix: 16)))."
-        case .openTimedOut: "The headphones did not open the control channel in time."
-        case .notOpen: "The headphones are not connected."
-        case .writeFailed(let r): "Bluetooth write failed (0x\(String(UInt32(bitPattern: r), radix: 16)))."
-        case .timedOut(let c): "The headphones did not answer command \(c)."
+        case .openFailed(let r): localized("Could not open the control channel (0x\(String(UInt32(bitPattern: r), radix: 16))).")
+        case .openTimedOut: localized("The headphones did not open the control channel in time.")
+        case .notOpen: localized("The headphones are not connected.")
+        case .writeFailed(let r): localized("Bluetooth write failed (0x\(String(UInt32(bitPattern: r), radix: 16))).")
+        case .timedOut(let c): localized("The headphones did not answer command \(c.description).")
         }
     }
 }
 
 /// One RFCOMM control channel to a Soundcore device. Requests are serialised, each waits for an
 /// acknowledgement carrying the same command and is retried up to three times, mirroring the
-/// timing used by the Soundcore protocol implementations. Everything runs on the main actor,
-/// which is also where IOBluetooth delivers its delegate callbacks.
+/// timing used by the Soundcore protocol implementations. Dispatch delegate callbacks to the
+/// main queue in order, copying the borrowed data before returning to IOBluetooth.
 @MainActor
 final class RFCOMMConnection: NSObject {
     let device: IOBluetoothDevice
@@ -350,6 +350,13 @@ final class RFCOMMConnection: NSObject {
 
     // MARK: Inbound
 
+    private func received(_ bytes: [UInt8]) {
+        guard !closed else { return }
+        bytes.withUnsafeBytes { buffer in
+            parser.feed(buffer) { command, body in received(command, body) }
+        }
+    }
+
     private func received(_ command: Command, _ body: UnsafeBufferPointer<UInt8>) {
         guard !closed else { return }
         let packet = Packet(command, body.isEmpty ? [] : Array(body))
@@ -398,28 +405,23 @@ final class RFCOMMConnection: NSObject {
 
 extension RFCOMMConnection: IOBluetoothRFCOMMChannelDelegate {
     nonisolated func rfcommChannelData(_ rfcommChannel: IOBluetoothRFCOMMChannel!, data dataPointer: UnsafeMutableRawPointer!, length dataLength: Int) {
-        // The buffer belongs to IOBluetooth and is consumed synchronously on its callback thread.
-        nonisolated(unsafe) let callbackPointer = dataPointer
-        MainActor.assumeIsolated {
-            guard !closed else { return }
-            parser.feed(UnsafeRawBufferPointer(start: callbackPointer, count: dataLength)) { command, body in
-                received(command, body)
-            }
-        }
+        // The buffer belongs to IOBluetooth, so copy it before leaving its callback thread.
+        let bytes = Array(UnsafeRawBufferPointer(start: dataPointer, count: dataLength))
+        DispatchQueue.main.async { [weak self] in self?.received(bytes) }
     }
 
     nonisolated func rfcommChannelWriteComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel!, refcon: UnsafeMutableRawPointer!, status: IOReturn) {
-        nonisolated(unsafe) let callbackRefcon = refcon
-        MainActor.assumeIsolated {
-            if let callbackRefcon { writeCompleted(callbackRefcon, status: status) }
-        }
+        guard let refcon else { return }
+        // The retained WriteBox keeps the connection alive until this block releases it.
+        nonisolated(unsafe) let box = refcon
+        DispatchQueue.main.async { [self] in writeCompleted(box, status: status) }
     }
 
     nonisolated func rfcommChannelOpenComplete(_ rfcommChannel: IOBluetoothRFCOMMChannel!, status error: IOReturn) {
-        MainActor.assumeIsolated { openCompleted(error) }
+        DispatchQueue.main.async { [weak self] in self?.openCompleted(error) }
     }
 
     nonisolated func rfcommChannelClosed(_ rfcommChannel: IOBluetoothRFCOMMChannel!) {
-        MainActor.assumeIsolated { channelClosed() }
+        DispatchQueue.main.async { [weak self] in self?.channelClosed() }
     }
 }

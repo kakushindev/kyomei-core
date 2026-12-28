@@ -6,13 +6,13 @@ public let customGainRange: ClosedRange<Int16> = -60...60
 public struct GraphicEQ: Sendable {
     private static let prefix = "GraphicEQ:"
 
-    private enum ParseError: LocalizedError {
+    public enum ParseError: LocalizedError {
         case tooLarge
         case missingPairs
         case invalidPair(Int)
         case duplicateFrequency
 
-        var errorDescription: String? {
+        public var errorDescription: String? {
             switch self {
             case .tooLarge:
                 "Use a GraphicEQ curve smaller than 64 KB."

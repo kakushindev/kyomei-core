@@ -3,6 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "SoundcoreMac",
+    defaultLocalization: "en",
     platforms: [.macOS(.v14)],
     products: [
         .executable(name: "SoundcoreMac", targets: ["SoundcoreMac"]),
@@ -19,6 +20,7 @@ let package = Package(
         .executableTarget(
             name: "SoundcoreMac",
             dependencies: ["SoundcoreKit"],
+            resources: [.process("Resources")],
             linkerSettings: [
                 .linkedFramework("IOBluetooth"),
                 .linkedFramework("ServiceManagement"),
@@ -29,6 +31,7 @@ let package = Package(
         .executableTarget(
             name: "SoundcoreWidget",
             dependencies: ["SoundcoreShared"],
+            resources: [.process("Resources")],
             swiftSettings: [.unsafeFlags(["-application-extension"])],
             linkerSettings: [
                 .linkedFramework("WidgetKit"),
@@ -38,6 +41,7 @@ let package = Package(
             ]
         ),
         .testTarget(name: "SoundcoreKitTests", dependencies: ["SoundcoreKit"]),
+        .testTarget(name: "SoundcoreMacTests", dependencies: ["SoundcoreMac", "SoundcoreKit"]),
         .executableTarget(
             name: "SoundcoreBenchmarks",
             dependencies: ["SoundcoreKit"],

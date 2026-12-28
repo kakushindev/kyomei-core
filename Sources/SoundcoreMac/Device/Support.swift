@@ -74,10 +74,10 @@ final class BatteryMonitor {
         let threshold = self.threshold
         if warned.isEmpty, state.left.percent > threshold, (state.right?.percent ?? 100) > threshold { return }
         if let right = state.right {
-            check("\(deviceKey):left", state.left, threshold: threshold, deviceName: deviceName, part: "Left earbud")
-            check("\(deviceKey):right", right, threshold: threshold, deviceName: deviceName, part: "Right earbud")
+            check("\(deviceKey):left", state.left, threshold: threshold, deviceName: deviceName, part: localized("Left earbud"))
+            check("\(deviceKey):right", right, threshold: threshold, deviceName: deviceName, part: localized("Right earbud"))
         } else {
-            check("\(deviceKey):main", state.left, threshold: threshold, deviceName: deviceName, part: "Battery")
+            check("\(deviceKey):main", state.left, threshold: threshold, deviceName: deviceName, part: localized("Battery"))
         }
     }
 
@@ -88,7 +88,7 @@ final class BatteryMonitor {
         }
         guard isEnabled, !warned.contains(key) else { return }
         warned.insert(key)
-        Task { await post(title: "\(deviceName) battery low", body: "\(part) is at \(battery.percent)%.") }
+        Task { await post(title: localized("\(deviceName) battery low"), body: localized("\(part) is at \(battery.percent)%.")) }
     }
 
     private func post(title: String, body: String) async {
@@ -114,19 +114,21 @@ final class WidgetBridge {
     private var pending: WidgetSnapshot?
     private var debounceTask: Task<Void, Never>?
 
-    func publish(state: DeviceState?, profile: DeviceProfile?, name: String, equalizerName: String?) {
+    func publish(state: DeviceState?, profile: DeviceProfile?, name: String, equalizer: (name: String, isKey: Bool)?) {
         func level(_ b: Battery?) -> WidgetSnapshot.Level? { b.map { .init(percent: $0.percent, isCharging: $0.isCharging) } }
         var snapshot = WidgetSnapshot(
             deviceName: name, isConnected: state != nil, isHeadphones: state?.model.isHeadphones ?? false,
             left: level(state?.left), right: level(state?.right), caseLevel: level(state?.caseBattery),
             ambientMode: state?.soundModes?.ambient.rawValue,
             availableModes: profile?.soundModes?.ambientModeRawValues ?? [],
-            equalizerName: equalizerName, updated: .distantPast)
+            equalizerName: equalizer?.name, updated: .distantPast, equalizerNameIsKey: equalizer?.isKey)
         if state == nil, let previous = pending ?? saving ?? last {
             // Keep the last known levels so the widget can show them greyed out.
-            snapshot = WidgetSnapshot(deviceName: previous.deviceName, isConnected: false, isHeadphones: previous.isHeadphones,
-                                      left: previous.left, right: previous.right, caseLevel: previous.caseLevel, ambientMode: nil,
-                                      availableModes: [], equalizerName: previous.equalizerName, updated: .distantPast)
+            snapshot = previous
+            snapshot.isConnected = false
+            snapshot.ambientMode = nil
+            snapshot.availableModes = []
+            snapshot.updated = .distantPast
         }
         if let pending, snapshot.contentEquals(pending) { return }
 

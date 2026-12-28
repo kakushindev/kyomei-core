@@ -9,8 +9,8 @@ struct SoundModesView: View {
     var body: some View {
         if let modes = controller.state?.soundModes, let spec = controller.profile?.soundModes {
             SettingsPane {
-                SettingsGroup("Listening Mode") {
-                    Picker("Listening Mode", selection: Binding(
+                SettingsGroup(localized("Listening Mode")) {
+                    Picker(localized("Listening Mode"), selection: Binding(
                         get: { modes.ambient }, set: { controller.setAmbient($0) }
                     )) {
                         ForEach(spec.ambientModes) { mode in
@@ -20,10 +20,10 @@ struct SoundModesView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     HStack {
-                        Text(copiedMode.map { "\($0.title) link copied" } ?? "Use a mode link with Open URLs in Shortcuts.")
+                        Text(copiedMode.map { localized("\($0.title) link copied") } ?? localized("Use a mode link with Open URLs in Shortcuts."))
                             .font(.callout).foregroundStyle(.secondary)
                         Spacer()
-                        Menu("Copy Mode Link") {
+                        Menu(localized("Copy Mode Link")) {
                             ForEach(spec.ambientModes) { mode in
                                 Button(mode.title) {
                                     let clipboard = NSPasteboard.general
@@ -54,9 +54,9 @@ struct SoundModesView: View {
     }
 
     private func noiseCanceling(_ modes: SoundModes, _ spec: SoundModeSpec) -> some View {
-        SettingsGroup("Noise Cancelling") {
+        SettingsGroup(localized("Noise Cancelling")) {
             if !spec.noiseCancelingModes.isEmpty {
-                modePicker("Noise Cancelling Mode", options: spec.noiseCancelingModes,
+                modePicker(localized("Noise Cancelling Mode"), options: spec.noiseCancelingModes,
                            selection: modes.noiseCanceling, title: \.title) { mode in
                     update { $0.noiseCanceling = mode }
                 }
@@ -65,20 +65,20 @@ struct SoundModesView: View {
             switch modes.noiseCanceling {
             case .adaptive:
                 if let style = spec.adaptiveLevel {
-                    LabeledContent("Current Strength", value: levelDescription(modes.adaptiveLevel, style))
+                    LabeledContent(localized("Current Strength"), value: levelDescription(modes.adaptiveLevel, style))
                 }
                 if spec.realTimeAdaptive {
-                    toggle("Real-Time Adaptation", "Adjusts to your surroundings and fit.", modes.realTimeAdaptive) { value in
+                    toggle(localized("Real-Time Adaptation"), localized("Adjusts to your surroundings and fit."), modes.realTimeAdaptive) { value in
                         update { $0.realTimeAdaptive = value }
                     }
                 }
                 if spec.environmentDetection {
-                    toggle("Environment Detection", "Adjusts to the noise around you.", modes.environmentDetection) { value in
+                    toggle(localized("Environment Detection"), localized("Adjusts to the noise around you."), modes.environmentDetection) { value in
                         update { $0.environmentDetection = value }
                     }
                 }
                 if let range = spec.adaptiveSensitivity {
-                    levelPicker("Sensitivity", value: modes.adaptiveSensitivity, in: range) { value in
+                    levelPicker(localized("Sensitivity"), value: modes.adaptiveSensitivity, in: range) { value in
                         update { $0.adaptiveSensitivity = value }
                     }
                 }
@@ -86,30 +86,30 @@ struct SoundModesView: View {
                 if let style = spec.manualLevel {
                     switch style {
                     case .numeric(let range):
-                        levelPicker("Strength", value: modes.manualLevel, in: range) { value in
+                        levelPicker(localized("Strength"), value: modes.manualLevel, in: range) { value in
                             update { $0.manualLevel = value }
                         }
                     case .named(let names):
-                        SettingsPicker("Strength", selection: Binding(
+                        SettingsPicker(localized("Strength"), selection: Binding(
                             get: { modes.manualLevel },
                             set: { value in update { $0.manualLevel = value } }
                         )) {
-                            ForEach(names, id: \.0) { Text($0.1).tag($0.0) }
+                            ForEach(names, id: \.0) { Text(strengthLabel($0.1)).tag($0.0) }
                         }
                     }
                 }
             case .multiScene:
-                modePicker("Scene", options: spec.multiSceneModes, selection: modes.multiScene, title: \.title) { scene in
+                modePicker(localized("Scene"), options: spec.multiSceneModes, selection: modes.multiScene, title: \.title) { scene in
                     update { $0.multiScene = scene }
                 }
             case .transportation:
-                modePicker("Transportation", options: spec.transportationModes,
+                modePicker(localized("Transportation"), options: spec.transportationModes,
                            selection: modes.transportation, title: \.title) { mode in
                     update { $0.transportation = mode }
                 }
             case .custom:
                 if let range = spec.customLevel {
-                    levelSlider("Custom Strength", value: modes.customLevel, in: range) { value in
+                    levelSlider(localized("Custom Strength"), value: modes.customLevel, in: range) { value in
                         update { $0.customLevel = value }
                     }
                 }
@@ -119,7 +119,7 @@ struct SoundModesView: View {
 
             if spec.windNoise {
                 Divider()
-                toggle("Wind Noise Reduction", modes.windNoiseDetected ? "Wind detected" : nil, modes.windNoiseSuppression) { value in
+                toggle(localized("Wind Noise Reduction"), modes.windNoiseDetected ? localized("Wind detected") : nil, modes.windNoiseSuppression) { value in
                     update { $0.windNoiseSuppression = value }
                 }
             }
@@ -127,14 +127,14 @@ struct SoundModesView: View {
     }
 
     private func transparency(_ modes: SoundModes, _ spec: SoundModeSpec) -> some View {
-        SettingsGroup("Transparency") {
+        SettingsGroup(localized("Transparency")) {
             if !spec.transparencyModes.isEmpty {
-                modePicker("Transparency Mode", options: spec.transparencyModes, selection: modes.transparency, title: \.title) { mode in
+                modePicker(localized("Transparency Mode"), options: spec.transparencyModes, selection: modes.transparency, title: \.title) { mode in
                     update { $0.transparency = mode }
                 }
             }
             if let range = spec.manualTransparency, spec.transparencyModes.isEmpty || modes.transparency == .manual {
-                levelPicker("Level", value: modes.manualTransparencyLevel, in: range) { value in
+                levelPicker(localized("Level"), value: modes.manualTransparencyLevel, in: range) { value in
                     update { $0.manualTransparencyLevel = value }
                 }
             }
@@ -142,8 +142,8 @@ struct SoundModesView: View {
     }
 
     private func touchCycle(_ cycle: AmbientSoundModeCycle) -> some View {
-        SettingsGroup("Touch Cycle") {
-            Text("Choose which modes the Switch Sound Mode action cycles through.")
+        SettingsGroup(localized("Touch Cycle")) {
+            Text(localized("Choose which modes the Switch Sound Mode action cycles through."))
                 .font(.callout)
                 .foregroundStyle(.secondary)
             Divider()
@@ -214,12 +214,16 @@ struct SoundModesView: View {
         }
     }
 
+    private func strengthLabel(_ name: String) -> String {
+        localized.name("strength.\(name)", fallback: name)
+    }
+
     private func levelDescription(_ value: UInt8, _ style: LevelStyle) -> String {
         switch style {
         case .numeric(let range):
             return min(range.upperBound, max(range.lowerBound, value)).formatted()
         case .named(let names):
-            return names.first { $0.0 == value }?.1 ?? "—"
+            return names.first { $0.0 == value }.map { strengthLabel($0.1) } ?? "—"
         }
     }
 }

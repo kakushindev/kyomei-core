@@ -2,6 +2,15 @@ import SoundcoreShared
 import SwiftUI
 import WidgetKit
 
+private let localized = Localizer(module: .module)
+
+private extension WidgetSnapshot {
+    var equalizerLabel: String? {
+        guard equalizerNameIsKey == true, let equalizerName else { return equalizerName }
+        return localized.name(equalizerName)
+    }
+}
+
 @main
 struct SoundcoreWidgets: WidgetBundle {
     var body: some Widget {
@@ -40,8 +49,8 @@ struct BatteryWidget: Widget {
         StaticConfiguration(kind: "SoundcoreBattery", provider: SnapshotProvider()) { entry in
             WidgetView(snapshot: entry.snapshot)
         }
-        .configurationDisplayName(Brand.name)
-        .description("Battery and sound mode of your Soundcore headphones.")
+        .configurationDisplayName(localized.name(Brand.name))
+        .description(localized("Battery and sound mode of your Soundcore headphones."))
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
@@ -53,17 +62,17 @@ private enum Mode: UInt8, CaseIterable {
 
     var title: String {
         switch self {
-        case .noiseCanceling: "Noise Cancelling"
-        case .transparency: "Transparency"
-        case .normal: "Normal"
+        case .noiseCanceling: localized("Noise Cancelling")
+        case .transparency: localized("Transparency")
+        case .normal: localized("Normal")
         }
     }
 
     var shortTitle: String {
         switch self {
-        case .noiseCanceling: "ANC"
-        case .transparency: "Aware"
-        case .normal: "Off"
+        case .noiseCanceling: localized("ANC")
+        case .transparency: localized("Aware")
+        case .normal: localized("Off")
         }
     }
 
@@ -103,7 +112,7 @@ struct WidgetView: View {
             } else {
                 VStack(spacing: 8) {
                     Image(systemName: "earbuds").font(.title)
-                    Text("Open \(Brand.name) to connect")
+                    Text(localized("Open \(Brand.name) to connect"))
                         .font(.caption)
                         .foregroundStyle(tone(0.6))
                         .multilineTextAlignment(.center)
@@ -140,7 +149,7 @@ struct WidgetView: View {
                         .widgetAccentable()
                     Text(mode.title)
                 } else {
-                    Text(s.isConnected ? (s.equalizerName ?? " ") : "Not connected")
+                    Text(s.isConnected ? (s.equalizerLabel ?? " ") : localized("Not connected"))
                 }
             }
             .font(.caption.weight(.medium))
@@ -156,7 +165,7 @@ struct WidgetView: View {
             VStack(alignment: .leading, spacing: 0) {
                 header(s, compact: false)
                 Spacer(minLength: 8)
-                HStack(spacing: 14) {
+                HStack(spacing: 10) {
                     ForEach(Array(levels(s).enumerated()), id: \.offset) { _, item in
                         VStack(spacing: 5) {
                             ring(item.level, symbol: item.symbol, size: 46)
@@ -165,7 +174,7 @@ struct WidgetView: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Text(s.isConnected ? (s.equalizerName.map { "EQ · \($0)" } ?? " ") : "Not connected")
+                Text(s.isConnected ? (s.equalizerLabel.map { localized("EQ · \($0)") } ?? " ") : localized("Not connected"))
                     .font(.caption)
                     .foregroundStyle(tone(0.65))
                     .lineLimit(1)
@@ -178,26 +187,28 @@ struct WidgetView: View {
                         modeButton(m, selected: m == mode)
                     }
                 }
-                .frame(width: 112)
+                .frame(width: 116)
             }
         }
     }
 
     private func modeButton(_ m: Mode, selected: Bool) -> some View {
         Link(destination: WidgetSnapshot.ambientURL(m.rawValue)) {
-            HStack(spacing: 7) {
+            HStack(spacing: 4) {
                 Image(systemName: m.symbol)
                     .font(.system(size: 12, weight: .regular))
                     .frame(width: 18)
                     .foregroundStyle(.primary)
                     .widgetAccentable(selected)
-                Text(m.shortTitle).font(.system(size: 12, weight: selected ? .semibold : .regular))
+                Text(m.shortTitle)
+                    .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                    .lineLimit(1).minimumScaleFactor(0.85)
                 Spacer(minLength: 0)
                 if selected {
                     Circle().frame(width: 5, height: 5).widgetAccentable()
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 6)
             .frame(height: 30)
             .background { Capsule().fill(tone(selected ? 0.36 : 0.15)) }
         }
@@ -260,6 +271,7 @@ struct WidgetView: View {
                 .foregroundStyle(level == nil ? AnyShapeStyle(tone(0.4)) : AnyShapeStyle(.primary))
         }
         .frame(width: size, height: size)
-        .accessibilityLabel("\(percent) percent\(level?.isCharging == true ? ", charging" : "")")
+        .accessibilityLabel(level == nil ? localized("Battery unavailable") :
+            (level?.isCharging == true ? localized("\(percent) percent, charging") : localized("\(percent) percent")))
     }
 }

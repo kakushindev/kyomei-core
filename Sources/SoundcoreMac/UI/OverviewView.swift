@@ -18,7 +18,7 @@ struct OverviewView: View {
                                 .lineLimit(2)
                             HStack(spacing: 6) {
                                 StatusDot(color: .green)
-                                Text(s.tws.map { $0.isConnected ? "Both earbuds connected" : "One earbud connected" } ?? "Connected")
+                                Text(s.tws.map { $0.isConnected ? localized("Both earbuds connected") : localized("One earbud connected") } ?? localized("Connected"))
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -36,7 +36,7 @@ struct OverviewView: View {
                             quickSettings(s, p)
                         }
                     }
-                    DisclosureGroup("Device Information", isExpanded: $showDetails) {
+                    DisclosureGroup(localized("Device Information"), isExpanded: $showDetails) {
                         infoCard(s).padding(.top, 6)
                     }
                     .font(.callout)
@@ -52,24 +52,24 @@ struct OverviewView: View {
 
     private func equalizerCard(_ eq: EqualizerState, _ s: DeviceState) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            PanelTitle(title: "Equalizer", symbol: "slider.vertical.3", trailing: controller.equalizerName(s))
+            PanelTitle(title: localized("Equalizer"), symbol: "slider.vertical.3", trailing: controller.equalizerName(s))
             EqualizerCurve(tenths: eq.visible, tint: s.soundModes?.ambient.tint ?? .accentColor)
                 .frame(height: 66)
             if let spec = controller.profile?.equalizer {
                 Menu {
                     ForEach(spec.presets) { preset in
-                        Button(preset.name) { controller.selectPreset(preset) }
+                        Button(localized.name(preset.name)) { controller.selectPreset(preset) }
                     }
                 } label: {
-                    Label("Choose Preset", systemImage: "music.note.list")
+                    Label(localized("Choose Preset"), systemImage: "music.note.list")
                 }
                 .disabled(spec.requiresBothEarbuds && s.tws?.isConnected == false)
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 if spec.requiresBothEarbuds && s.tws?.isConnected == false {
-                    Text("Connect both earbuds to change the EQ.").font(.caption).foregroundStyle(.secondary)
+                    Text(localized("Connect both earbuds to change the EQ.")).font(.caption).foregroundStyle(.secondary)
                 } else if s.spatialAudio?.isEnabled == true {
-                    Text("Changing the EQ turns off Spatial Audio.").font(.caption).foregroundStyle(.secondary)
+                    Text(localized("Changing the EQ turns off Spatial Audio.")).font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -83,10 +83,10 @@ struct OverviewView: View {
         let quick = p.flags.filter { [.ldac, .gamingMode, .surroundSound, .wearingDetection, .touchLock].contains($0) }.prefix(3)
         if !quick.isEmpty || s.spatialAudio != nil || (s.dualConnections != nil && p.hasDualConnections) {
             VStack(alignment: .leading, spacing: 12) {
-                PanelTitle(title: "Quick Settings", symbol: "switch.2")
+                PanelTitle(title: localized("Quick Settings"), symbol: "switch.2")
                 if let spatial = s.spatialAudio {
                     Toggle(isOn: Binding(get: { spatial.isEnabled }, set: { controller.setSpatialAudio(enabled: $0) })) {
-                        Label("Spatial Audio", systemImage: "dot.radiowaves.left.and.right").frame(maxWidth: .infinity, alignment: .leading)
+                        Label(localized("Spatial Audio"), systemImage: "dot.radiowaves.left.and.right").frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 ForEach(Array(quick)) { flag in
@@ -96,7 +96,7 @@ struct OverviewView: View {
                 }
                 if let dual = s.dualConnections, p.hasDualConnections {
                     Toggle(isOn: Binding(get: { dual }, set: { controller.setDualConnections($0) })) {
-                        Label("Multipoint", systemImage: "laptopcomputer.and.iphone").frame(maxWidth: .infinity, alignment: .leading)
+                        Label(localized("Multipoint"), systemImage: "laptopcomputer.and.iphone").frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 Spacer(minLength: 0)
@@ -110,10 +110,10 @@ struct OverviewView: View {
 
     private func infoCard(_ s: DeviceState) -> some View {
         Grid(alignment: .leading, horizontalSpacing: 28, verticalSpacing: 9) {
-            info("Model", "\(s.model.displayName) (\(s.model.rawValue))")
-            info("Firmware", s.firmware ?? "—")
-            info("Serial Number", s.serialNumber ?? "—")
-            info("Bluetooth Address", controller.endpoint?.address.uppercased() ?? "—")
+            info(localized("Model"), "\(s.model.displayName) (\(s.model.rawValue))")
+            info(localized("Firmware"), s.firmwareLabel)
+            info(localized("Serial Number"), s.serialNumber ?? "—")
+            info(localized("Bluetooth Address"), controller.endpoint?.address.uppercased() ?? "—")
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)

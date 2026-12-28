@@ -109,11 +109,11 @@ struct SpatialAudioView: View {
     var body: some View {
         if let spatial = controller.state?.spatialAudio {
             SettingsPane {
-                SettingsGroup("Playback") {
-                    SettingsToggle(title: "Spatial Audio", detail: "Play audio with virtual surround sound.",
+                SettingsGroup(localized("Playback")) {
+                    SettingsToggle(title: localized("Spatial Audio"), detail: localized("Play audio with virtual surround sound."),
                                    isOn: Binding(get: { spatial.isEnabled }, set: { controller.setSpatialAudio(enabled: $0) }))
                     Divider()
-                    SettingsPicker("Mode", selection: Binding(
+                    SettingsPicker(localized("Mode"), selection: Binding(
                         get: { spatial.mode }, set: { controller.setSpatialMode($0) }
                     )) {
                         ForEach(SpatialAudioMode.allCases) { mode in
@@ -122,7 +122,7 @@ struct SpatialAudioView: View {
                     }
                     .disabled(!spatial.isEnabled)
                 }
-                Text("Choosing an equalizer preset turns off spatial audio.")
+                Text(localized("Choosing an equalizer preset turns off spatial audio."))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 2)
@@ -142,39 +142,39 @@ struct ControlsView: View {
                     touchControls(spec, singleEarbud: state.tws?.isConnected == false)
                 }
                 if let bassUp = state.bassUpButton {
-                    SettingsGroup("Power Button") {
-                        SettingsToggle(title: "BassUp", detail: "Double-press the power button to boost bass.",
+                    SettingsGroup(localized("Power Button")) {
+                        SettingsToggle(title: "BassUp", detail: localized("Double-press the power button to boost bass."),
                                        isOn: Binding(get: { bassUp }, set: { controller.setBassUpButton($0) }))
                     }
                 }
                 if profile.canResetButtons {
-                    Button("Restore Default Controls…") { confirmReset = true }
+                    Button(localized("Restore Default Controls…")) { confirmReset = true }
                         .buttonStyle(.bordered)
                 }
             }
-            .confirmationDialog("Restore the default touch controls?", isPresented: $confirmReset) {
-                Button("Restore Defaults", role: .destructive) { controller.resetButtons() }
+            .confirmationDialog(localized("Restore the default touch controls?"), isPresented: $confirmReset) {
+                Button(localized("Restore Defaults"), role: .destructive) { controller.resetButtons() }
             }
         }
     }
 
     private func touchControls(_ spec: ButtonSpec, singleEarbud: Bool) -> some View {
-        SettingsGroup("Touch Controls") {
-            Text(singleEarbud ? "Actions when using one earbud" : "Actions when using both earbuds")
+        SettingsGroup(localized("Touch Controls")) {
+            Text(singleEarbud ? localized("Actions when using one earbud") : localized("Actions when using both earbuds"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                 GridRow {
                     Color.clear.frame(width: 1, height: 1)
-                    Text("Left").font(.callout.weight(.semibold))
-                    Text("Right").font(.callout.weight(.semibold))
+                    Text(localized("Left")).font(.callout.weight(.semibold))
+                    Text(localized("Right")).font(.callout.weight(.semibold))
                 }
                 Divider().gridCellUnsizedAxes(.horizontal)
                 ForEach(spec.pressKinds) { press in
                     GridRow {
                         Text(press.title)
-                        picker(.left, press, spec, label: "Left")
-                        picker(.right, press, spec, label: "Right")
+                        picker(.left, press, spec, label: localized("Left"))
+                        picker(.right, press, spec, label: localized("Right"))
                     }
                 }
             }
@@ -188,7 +188,7 @@ struct ControlsView: View {
         return Picker("\(label) \(press.title)", selection: Binding<ButtonAction?>(
             get: { current }, set: { controller.setButton(key, action: $0) }
         )) {
-            Text("None").tag(ButtonAction?.none)
+            Text(localized("None")).tag(ButtonAction?.none)
             Divider()
             ForEach(actions) { Text($0.title).tag(ButtonAction?.some($0)) }
             if let current, !actions.contains(current) {
@@ -207,11 +207,11 @@ struct ConnectionsView: View {
     var body: some View {
         if let state = controller.state, let enabled = state.dualConnections {
             SettingsPane {
-                SettingsGroup("Multipoint") {
-                    SettingsToggle(title: "Connect to Two Devices", detail: "Keep two Bluetooth connections open at once.",
+                SettingsGroup(localized("Multipoint")) {
+                    SettingsToggle(title: localized("Connect to Two Devices"), detail: localized("Keep two Bluetooth connections open at once."),
                                    isOn: Binding(get: { enabled }, set: { controller.setDualConnections($0) }))
                     if state.flagValues[.ldac] == true {
-                        Label("Multipoint may be unavailable while LDAC is on.", systemImage: "info.circle")
+                        Label(localized("Multipoint may be unavailable while LDAC is on."), systemImage: "info.circle")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
@@ -225,7 +225,7 @@ struct ConnectionsView: View {
     }
 
     private var pairedDevices: some View {
-        SettingsGroup("Paired Devices") {
+        SettingsGroup(localized("Paired Devices")) {
             ForEach(controller.dualConnectionDevices) { device in
                 HStack(spacing: 10) {
                     Image(systemName: icon(for: device.name))
@@ -234,9 +234,9 @@ struct ConnectionsView: View {
                         .frame(width: 24)
                         .accessibilityHidden(true)
                     SettingLabel(title: device.name.isEmpty ? device.macAddressString : device.name,
-                                 detail: device.isConnected ? "Connected" : "Paired")
+                                 detail: device.isConnected ? localized("Connected") : localized("Paired"))
                     Spacer(minLength: 12)
-                    Button(device.isConnected ? "Disconnect" : "Connect") {
+                    Button(device.isConnected ? localized("Disconnect") : localized("Connect")) {
                         controller.setDualConnection(device, connected: !device.isConnected)
                     }
                     .buttonStyle(.bordered)
@@ -246,19 +246,19 @@ struct ConnectionsView: View {
 
             HStack {
                 if controller.dualConnectionDevices.isEmpty {
-                    Text(controller.isLoadingDualConnections ? "Loading…" : "No devices reported")
+                    Text(controller.isLoadingDualConnections ? localized("Loading…") : localized("No devices reported"))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
                 if controller.isLoadingDualConnections {
                     ProgressView()
                         .controlSize(.small)
-                        .accessibilityLabel("Refreshing paired devices")
+                        .accessibilityLabel(localized("Refreshing paired devices"))
                 }
-                Button("Refresh") { controller.refreshDualConnections() }
+                Button(localized("Refresh")) { controller.refreshDualConnections() }
                     .buttonStyle(.bordered)
                     .disabled(controller.isLoadingDualConnections)
-                    .help("Refresh paired devices")
+                    .help(localized("Refresh paired devices"))
             }
         }
     }
@@ -280,8 +280,8 @@ struct DeviceSettingsView: View {
             SettingsPane {
                 let audio = profile.flags.filter(\.isAudio)
                 let general = profile.flags.filter { !$0.isAudio }
-                if !audio.isEmpty { flags("Audio", audio, state) }
-                if !general.isEmpty { flags("General", general, state) }
+                if !audio.isEmpty { flags(localized("Audio"), audio, state) }
+                if !general.isEmpty { flags(localized("General"), general, state) }
                 if let minutes = profile.autoPowerOffMinutes, let off = state.autoPowerOff {
                     power(minutes, off)
                 }
@@ -305,30 +305,30 @@ struct DeviceSettingsView: View {
     }
 
     private func power(_ minutes: [Int], _ off: AutoPowerOff) -> some View {
-        SettingsGroup("Power") {
-            SettingsToggle(title: "Auto Power Off", isOn: Binding(
+        SettingsGroup(localized("Power")) {
+            SettingsToggle(title: localized("Auto Power Off"), isOn: Binding(
                 get: { off.isEnabled },
                 set: { controller.setAutoPowerOff(AutoPowerOff(isEnabled: $0, durationIndex: off.durationIndex)) }
             ))
             Divider()
-            SettingsPicker("Turn Off After", selection: Binding(
+            SettingsPicker(localized("Turn Off After"), selection: Binding(
                 get: { off.durationIndex },
                 set: { controller.setAutoPowerOff(AutoPowerOff(isEnabled: off.isEnabled, durationIndex: $0)) }
             )) {
-                ForEach(Array(minutes.enumerated()), id: \.offset) { Text("\($0.element) minutes").tag(UInt8($0.offset)) }
+                ForEach(Array(minutes.enumerated()), id: \.offset) { Text(localized("\($0.element) minutes")).tag(UInt8($0.offset)) }
             }
             .disabled(!off.isEnabled)
         }
     }
 
     private func hearingProtection(_ limit: LimitHighVolume) -> some View {
-        SettingsGroup("Hearing Protection") {
-            SettingsToggle(title: "Limit High Volume", isOn: Binding(
+        SettingsGroup(localized("Hearing Protection")) {
+            SettingsToggle(title: localized("Limit High Volume"), isOn: Binding(
                 get: { limit.isEnabled },
                 set: { controller.setLimitHighVolume(enabled: $0, dbLimit: limit.dbLimit) }
             ))
             Divider()
-            SettingsPicker("Maximum Level", selection: Binding(
+            SettingsPicker(localized("Maximum Level"), selection: Binding(
                 get: { limit.dbLimit },
                 set: { controller.setLimitHighVolume(enabled: limit.isEnabled, dbLimit: $0) }
             )) {
@@ -338,7 +338,7 @@ struct DeviceSettingsView: View {
                 }
             }
             .disabled(!limit.isEnabled)
-            SettingsPicker("Level Reading", selection: Binding(
+            SettingsPicker(localized("Level Reading"), selection: Binding(
                 get: { limit.refreshRate }, set: { controller.setLimitHighVolumeRefreshRate($0) }
             )) {
                 ForEach(DecibelRefreshRate.allCases) { Text($0.title).tag($0) }
@@ -348,25 +348,25 @@ struct DeviceSettingsView: View {
     }
 
     private func about(_ state: DeviceState) -> some View {
-        SettingsGroup("About") {
-            LabeledContent("Name", value: controller.deviceName)
+        SettingsGroup(localized("About")) {
+            LabeledContent(localized("Name"), value: controller.deviceName)
             Divider()
-            LabeledContent("Model") {
+            LabeledContent(localized("Model")) {
                 HStack(spacing: 8) {
                     Text("\(state.model.displayName) (\(state.model.rawValue))")
                     ModelOverrideMenu()
                 }
             }
             Divider()
-            LabeledContent("Firmware", value: state.firmware ?? "—")
+            LabeledContent(localized("Firmware"), value: state.firmware ?? "—")
             Divider()
-            LabeledContent("Serial Number") { Text(state.serialNumber ?? "—").textSelection(.enabled) }
+            LabeledContent(localized("Serial Number")) { Text(state.serialNumber ?? "—").textSelection(.enabled) }
             if let tws = state.tws {
                 Divider()
-                LabeledContent("Primary Earbud", value: tws.host == .left ? "Left" : "Right")
+                LabeledContent(localized("Primary Earbud"), value: tws.host == .left ? localized("Left") : localized("Right"))
             }
             Divider()
-            LabeledContent("Bluetooth Address", value: controller.endpoint?.address.uppercased() ?? "—")
+            LabeledContent(localized("Bluetooth Address"), value: controller.endpoint?.address.uppercased() ?? "—")
         }
     }
 }

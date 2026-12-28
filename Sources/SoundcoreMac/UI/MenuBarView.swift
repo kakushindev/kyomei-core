@@ -58,21 +58,21 @@ struct MenuBarView: View {
     private func batteryReadout(_ state: DeviceState) -> some View {
         HStack(spacing: 6) {
             if let right = state.right {
-                BatteryChip(battery: state.left, label: "L")
+                BatteryChip(battery: state.left, label: localized("L"))
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(batteryLabel("Left", state.left))
-                BatteryChip(battery: right, label: "R")
+                    .accessibilityLabel(batteryLabel(localized("Left"), state.left))
+                BatteryChip(battery: right, label: localized("R"))
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(batteryLabel("Right", right))
+                    .accessibilityLabel(batteryLabel(localized("Right"), right))
             } else {
-                BatteryChip(battery: state.left, label: "Battery")
+                BatteryChip(battery: state.left, label: localized("Battery"))
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(batteryLabel("Headphones", state.left))
+                    .accessibilityLabel(batteryLabel(localized("Headphones"), state.left))
             }
             if let battery = state.caseBattery {
-                BatteryChip(battery: battery, label: "Case")
+                BatteryChip(battery: battery, label: localized("Case"))
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(batteryLabel("Case", battery))
+                    .accessibilityLabel(batteryLabel(localized("Case"), battery))
             }
         }
         .padding(.vertical, 8)
@@ -80,7 +80,9 @@ struct MenuBarView: View {
     }
 
     private func batteryLabel(_ title: String, _ battery: Battery) -> String {
-        "\(title) battery, \(battery.percent) percent\(battery.isCharging ? ", charging" : "")"
+        battery.isCharging
+            ? localized("\(title) battery, \(battery.percent) percent, charging")
+            : localized("\(title) battery, \(battery.percent) percent")
     }
 
     private func equalizerControl(_ spec: EqualizerSpec, equalizer: EqualizerState, state: DeviceState) -> some View {
@@ -88,15 +90,15 @@ struct MenuBarView: View {
         let address = controller.endpoint?.address
         let savedProfiles = spec.allowsCustom ? controller.customProfiles.profiles : []
         let selectedProfile = equalizer.isCustom ? savedProfiles.first { equalizer.visibleEquals($0.bands) } : nil
-        let title = controller.equalizerName(state) ?? "Equalizer"
+        let title = controller.equalizerName(state) ?? localized("Equalizer")
 
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Label("Equalizer", systemImage: "slider.vertical.3")
+                Label(localized("Equalizer"), systemImage: "slider.vertical.3")
                 Spacer(minLength: 8)
                 Menu {
                     if !savedProfiles.isEmpty {
-                        Section("Saved Custom EQs") {
+                        Section(localized("Saved Custom EQs")) {
                             ForEach(savedProfiles) { profile in
                                 Button {
                                     guard editableEqualizer(at: address)?.allowsCustom == true,
@@ -109,14 +111,14 @@ struct MenuBarView: View {
                             }
                         }
                     }
-                    Section("Presets") {
+                    Section(localized("Presets")) {
                         ForEach(spec.presets) { preset in
                             Button {
                                 guard let currentPreset = editableEqualizer(at: address)?.presets.first(where: { $0.id == preset.id })
                                 else { return }
                                 controller.selectPreset(currentPreset)
                             } label: {
-                                eqOption(preset.name, selected: !equalizer.isCustom && equalizer.presetID == preset.id)
+                                eqOption(localized.name(preset.name), selected: !equalizer.isCustom && equalizer.presetID == preset.id)
                             }
                         }
                     }
@@ -127,16 +129,16 @@ struct MenuBarView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize(horizontal: true, vertical: false)
-                .accessibilityLabel("Equalizer")
+                .accessibilityLabel(localized("Equalizer"))
                 .accessibilityValue(title)
                 .disabled(locked)
             }
             if locked {
-                Text("Put both earbuds in to change the equalizer.")
+                Text(localized("Put both earbuds in to change the equalizer."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else if state.spatialAudio?.isEnabled == true {
-                Text("Changing the equalizer turns off Spatial Audio.")
+                Text(localized("Changing the equalizer turns off Spatial Audio."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -172,7 +174,7 @@ struct MenuBarView: View {
         if hasSpatial || !flags.isEmpty {
             VStack(spacing: 6) {
                 if hasSpatial, let spatial = state.spatialAudio {
-                    quickToggle("Spatial Audio", "dot.radiowaves.left.and.right", spatial.isEnabled) {
+                    quickToggle(localized("Spatial Audio"), "dot.radiowaves.left.and.right", spatial.isEnabled) {
                         controller.setSpatialAudio(enabled: $0)
                     }
                 }
@@ -209,15 +211,15 @@ struct MenuBarView: View {
             ProgressView()
                 .controlSize(.small)
                 .frame(maxWidth: .infinity, minHeight: 24)
-                .accessibilityLabel("Connecting")
+                .accessibilityLabel(localized("Connecting"))
         case .bluetoothOff, .noDevice:
-            Button("Bluetooth Settings…", action: openBluetoothSettings)
+            Button(localized("Bluetooth Settings…"), action: openBluetoothSettings)
                 .frame(maxWidth: .infinity)
         default:
             Button {
                 controller.connect()
             } label: {
-                Label("Connect", systemImage: "antenna.radiowaves.left.and.right")
+                Label(localized("Connect"), systemImage: "antenna.radiowaves.left.and.right")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
@@ -226,7 +228,7 @@ struct MenuBarView: View {
 
     private var footer: some View {
         HStack(spacing: 10) {
-            Button("Open \(Brand.name)") {
+            Button(localized("Open \(Brand.name)")) {
                 AppDelegate.shared.closePopover()
                 AppDelegate.shared.showMainWindow()
             }
@@ -237,15 +239,15 @@ struct MenuBarView: View {
             } label: {
                 Image(systemName: "gearshape").frame(width: 22, height: 22)
             }
-            .accessibilityLabel("Settings")
-            .help("Settings")
+            .accessibilityLabel(localized("Settings"))
+            .help(localized("Settings"))
             Button {
                 NSApp.terminate(nil)
             } label: {
                 Image(systemName: "power").frame(width: 22, height: 22)
             }
-            .accessibilityLabel("Quit")
-            .help("Quit")
+            .accessibilityLabel(localized("Quit"))
+            .help(localized("Quit"))
         }
         .font(.callout)
         .buttonStyle(.borderless)
@@ -261,13 +263,13 @@ struct MenuBarView: View {
 
     private var statusLine: String {
         switch controller.status {
-        case .connected: "Connected"
-        case .connecting: "Connecting…"
-        case .bluetoothOff: "Bluetooth is off"
-        case .noDevice: "Not connected"
-        case .unsupported: "Unsupported model"
-        case .failed: "Connection failed"
-        case .idle: "Not connected"
+        case .connected: localized("Connected")
+        case .connecting: localized("Connecting…")
+        case .bluetoothOff: localized("Bluetooth is off")
+        case .noDevice: localized("Not connected")
+        case .unsupported: localized("Unsupported model")
+        case .failed: localized("Connection failed")
+        case .idle: localized("Not connected")
         }
     }
 }
@@ -285,51 +287,51 @@ struct AppSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Picker("Appearance", selection: $appearance) {
+                Picker(localized("Appearance"), selection: $appearance) {
                     ForEach(AppAppearance.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .onChange(of: appearance) { _, value in AppDelegate.shared.applyAppearance(value) }
             }
-            Section("Startup and Visibility") {
-                Toggle("Open at Login", isOn: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))
+            Section(localized("Startup and Visibility")) {
+                Toggle(localized("Open at Login"), isOn: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))
                 if let loginError {
                     Label(loginError, systemImage: "exclamationmark.circle")
                         .font(.caption)
                         .foregroundStyle(.red)
                 }
-                Toggle("Show in Dock", isOn: $showInDock)
+                Toggle(localized("Show in Dock"), isOn: $showInDock)
                     .onChange(of: showInDock) { _, on in AppDelegate.shared.applyActivationPolicy(showInDock: on) }
-                Toggle("Show Battery Level in Menu Bar", isOn: $showBattery)
+                Toggle(localized("Show Battery Level in Menu Bar"), isOn: $showBattery)
                     .onChange(of: showBattery) { _, on in AppDelegate.shared.setShowBatteryInMenuBar(on) }
             }
             Section {
-                Toggle("Low Battery Notifications", isOn: $notifications)
+                Toggle(localized("Low Battery Notifications"), isOn: $notifications)
                     .onChange(of: notifications) { _, on in
                         if on { controller.checkBattery() }
                     }
-                Picker("Notify at", selection: $threshold) {
+                Picker(localized("Notify at"), selection: $threshold) {
                     ForEach(BatteryMonitor.thresholds, id: \.self) { level in
-                        Text("\(level)%").tag(level)
+                        Text(verbatim: "\(level)%").tag(level)
                     }
                 }
                 .disabled(!notifications)
                 .onChange(of: threshold) { _, _ in controller.checkBattery() }
             } footer: {
-                Text("Alerts appear on this Mac when a battery reaches the selected level or lower.")
+                Text(localized("Alerts appear on this Mac when a battery reaches the selected level or lower."))
             }
-            Section("Keyboard Shortcuts") {
-                LabeledContent("Noise Cancelling", value: "⌘1")
-                LabeledContent("Transparency", value: "⌘2")
-                LabeledContent("Normal", value: "⌘3")
-                LabeledContent("Cycle Sound Mode", value: "⌘M")
-                LabeledContent("Refresh", value: "⌘R")
+            Section(localized("Keyboard Shortcuts")) {
+                LabeledContent(localized("Noise Cancelling"), value: "⌘1")
+                LabeledContent(localized("Transparency"), value: "⌘2")
+                LabeledContent(localized("Normal"), value: "⌘3")
+                LabeledContent(localized("Cycle Sound Mode"), value: "⌘M")
+                LabeledContent(localized("Refresh"), value: "⌘R")
             }
             Section {
-                Text("To add the \(Brand.name) widget, right-click the desktop and choose Edit Widgets.")
+                Text(localized("To add the \(Brand.name) widget, right-click the desktop and choose Edit Widgets."))
                     .font(.callout).foregroundStyle(.secondary)
             } header: {
-                Text("Widgets")
+                Text(localized("Widgets"))
             }
             Section {
                 HStack(alignment: .top, spacing: 12) {
@@ -338,23 +340,23 @@ struct AppSettingsView: View {
                         .foregroundStyle(Color.accentColor)
                         .frame(width: 44, height: 44)
                         .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
-                        .accessibilityLabel("Kyōmei, resonance")
+                        .accessibilityLabel(localized("Kyōmei, resonance"))
                     VStack(alignment: .leading, spacing: 3) {
                         Text("\(Brand.name) \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
                             .font(.headline)
-                        Text(Brand.tagline).foregroundStyle(.secondary)
-                        Text("Open source by \(Brand.organization).").foregroundStyle(.secondary)
+                        Text(localized.name(Brand.tagline)).foregroundStyle(.secondary)
+                        Text(localized("Open source by \(Brand.organization).")).foregroundStyle(.secondary)
                     }
                 }
                 HStack {
                     Link("GitHub", destination: Brand.repository)
-                    Link("Releases", destination: Brand.releases)
-                    Link("Report an Issue", destination: Brand.issues)
+                    Link(localized("Releases"), destination: Brand.releases)
+                    Link(localized("Report an Issue"), destination: Brand.issues)
                     Link("Kakushin", destination: Brand.organizationURL)
                 }
-                Text(Brand.disclaimer).font(.caption).foregroundStyle(.secondary)
+                Text(localized.name(Brand.disclaimer)).font(.caption).foregroundStyle(.secondary)
             } header: {
-                Text("About")
+                Text(localized("About"))
             }
         }
         .formStyle(.grouped)
@@ -371,7 +373,7 @@ struct AppSettingsView: View {
             try LaunchAtLogin.set(enabled)
             loginError = nil
         } catch {
-            loginError = error.localizedDescription
+            loginError = localized("Couldn’t change the login setting. \(error.localizedDescription)")
         }
         launchAtLogin = LaunchAtLogin.isEnabled
     }

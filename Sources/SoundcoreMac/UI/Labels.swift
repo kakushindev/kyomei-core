@@ -1,19 +1,31 @@
+import Foundation
 import SoundcoreKit
+
+let localized = Localizer(module: .module)
+
+extension DeviceState {
+    var firmwareLabel: String {
+        if let left = firmwareLeft, let right = firmwareRight, left != right {
+            return localized("L \(left) · R \(right)")
+        }
+        return firmware ?? "—"
+    }
+}
 
 extension AmbientSoundMode {
     var title: String {
         switch self {
-        case .noiseCanceling: "Noise Cancelling"
-        case .transparency: "Transparency"
-        case .normal: "Normal"
+        case .noiseCanceling: localized("Noise Cancelling")
+        case .transparency: localized("Transparency")
+        case .normal: localized("Normal")
         }
     }
 
     var shortTitle: String {
         switch self {
-        case .noiseCanceling: "ANC"
-        case .transparency: "Aware"
-        case .normal: "Off"
+        case .noiseCanceling: localized("ANC")
+        case .transparency: localized("Aware")
+        case .normal: localized("Off")
         }
     }
 
@@ -27,9 +39,9 @@ extension AmbientSoundMode {
 
     var caption: String {
         switch self {
-        case .noiseCanceling: "Block outside noise"
-        case .transparency: "Hear your surroundings"
-        case .normal: "No processing"
+        case .noiseCanceling: localized("Block outside noise")
+        case .transparency: localized("Hear your surroundings")
+        case .normal: localized("No processing")
         }
     }
 }
@@ -37,14 +49,14 @@ extension AmbientSoundMode {
 extension NoiseCancelingMode {
     var title: String {
         switch self {
-        case .adaptive: "Adaptive"
-        case .manual: "Manual"
-        case .multiScene: "Scene"
-        case .transportation: "Transport"
-        case .transport: "Transport"
-        case .outdoor: "Outdoor"
-        case .indoor: "Indoor"
-        case .custom: "Custom"
+        case .adaptive: localized("Adaptive")
+        case .manual: localized("Manual")
+        case .multiScene: localized("Scene")
+        case .transportation: localized("Transport")
+        case .transport: localized("Transport")
+        case .outdoor: localized("Outdoor")
+        case .indoor: localized("Indoor")
+        case .custom: localized("Custom")
         }
     }
 
@@ -64,10 +76,10 @@ extension NoiseCancelingMode {
 extension TransparencyMode {
     var title: String {
         switch self {
-        case .fullyTransparent: "Fully Transparent"
-        case .vocal: "Vocal Mode"
-        case .talk: "Talk Mode"
-        case .manual: "Custom"
+        case .fullyTransparent: localized("Fully Transparent")
+        case .vocal: localized("Vocal Mode")
+        case .talk: localized("Talk Mode")
+        case .manual: localized("Custom")
         }
     }
 }
@@ -75,9 +87,9 @@ extension TransparencyMode {
 extension MultiSceneMode {
     var title: String {
         switch self {
-        case .transport: "Transport"
-        case .outdoor: "Outdoor"
-        case .indoor: "Indoor"
+        case .transport: localized("Transport")
+        case .outdoor: localized("Outdoor")
+        case .indoor: localized("Indoor")
         }
     }
 
@@ -93,10 +105,10 @@ extension MultiSceneMode {
 extension TransportationMode {
     var title: String {
         switch self {
-        case .plane: "Plane"
-        case .train: "Train"
-        case .bus: "Bus"
-        case .car: "Car"
+        case .plane: localized("Plane")
+        case .train: localized("Train")
+        case .bus: localized("Bus")
+        case .car: localized("Car")
         }
     }
 
@@ -113,9 +125,9 @@ extension TransportationMode {
 extension SpatialAudioMode {
     var title: String {
         switch self {
-        case .music: "Music"
-        case .movie: "Movie"
-        case .gaming: "Gaming"
+        case .music: localized("Music")
+        case .movie: localized("Movie")
+        case .gaming: localized("Gaming")
         }
     }
 
@@ -131,10 +143,10 @@ extension SpatialAudioMode {
 extension PressKind {
     var title: String {
         switch self {
-        case .single: "Single Tap"
-        case .double: "Double Tap"
-        case .triple: "Triple Tap"
-        case .long: "Press and Hold"
+        case .single: localized("Single Tap")
+        case .double: localized("Double Tap")
+        case .triple: localized("Triple Tap")
+        case .long: localized("Press and Hold")
         }
     }
 
@@ -151,15 +163,15 @@ extension PressKind {
 extension ButtonAction {
     var title: String {
         switch self {
-        case .volumeUp: "Volume Up"
-        case .volumeDown: "Volume Down"
-        case .previousSong: "Previous Track"
-        case .nextSong: "Next Track"
-        case .ambientSoundMode: "Switch Sound Mode"
-        case .voiceAssistant: "Voice Assistant"
-        case .playPause: "Play / Pause"
+        case .volumeUp: localized("Volume Up")
+        case .volumeDown: localized("Volume Down")
+        case .previousSong: localized("Previous Track")
+        case .nextSong: localized("Next Track")
+        case .ambientSoundMode: localized("Switch Sound Mode")
+        case .voiceAssistant: localized("Voice Assistant")
+        case .playPause: localized("Play / Pause")
         case .bassUp: "BassUp"
-        case .gamingMode: "Gaming Mode"
+        case .gamingMode: localized("Gaming Mode")
         }
     }
 }
@@ -167,9 +179,9 @@ extension ButtonAction {
 extension DecibelRefreshRate {
     var title: String {
         switch self {
-        case .realTime: "Real Time"
-        case .tenSeconds: "Every 10 s"
-        case .oneMinute: "Every Minute"
+        case .realTime: localized("Real Time")
+        case .tenSeconds: localized("Every 10 s")
+        case .oneMinute: localized("Every Minute")
         }
     }
 }
@@ -178,30 +190,30 @@ extension DeviceFlag {
     var title: String {
         switch self {
         case .ldac: "LDAC"
-        case .touchTone: "Touch Tone"
-        case .lowBatteryPrompt: "Low Battery Prompt"
-        case .wearingDetection: "Wear Detection"
-        case .wearingTone: "Wearing Tone"
-        case .autoPlayPause: "Auto Play / Pause"
-        case .gamingMode: "Gaming Mode"
-        case .touchLock: "Touch Lock"
-        case .soundLeakCompensation: "Sound Leak Compensation"
-        case .surroundSound: "3D Surround"
-        case .voicePrompt: "Voice Prompts"
-        case .batteryAlert: "Battery Alert"
-        case .ambientSoundModeVoicePrompt: "Sound Mode Voice Prompt"
+        case .touchTone: localized("Touch Tone")
+        case .lowBatteryPrompt: localized("Low Battery Prompt")
+        case .wearingDetection: localized("Wear Detection")
+        case .wearingTone: localized("Wearing Tone")
+        case .autoPlayPause: localized("Auto Play / Pause")
+        case .gamingMode: localized("Gaming Mode")
+        case .touchLock: localized("Touch Lock")
+        case .soundLeakCompensation: localized("Sound Leak Compensation")
+        case .surroundSound: localized("3D Surround")
+        case .voicePrompt: localized("Voice Prompts")
+        case .batteryAlert: localized("Battery Alert")
+        case .ambientSoundModeVoicePrompt: localized("Sound Mode Voice Prompt")
         }
     }
 
     var detail: String? {
         switch self {
-        case .ldac: "High-resolution Bluetooth audio. macOS streams AAC/SBC, so this mostly matters for Android sources."
-        case .wearingDetection: "Pause when you take the headphones off."
-        case .autoPlayPause: "Resume playback when you put them back on."
-        case .gamingMode: "Lower latency for games and video."
-        case .touchLock: "Ignore accidental touches."
-        case .soundLeakCompensation: "Keeps bass full when the fit is loose."
-        case .surroundSound: "Virtual 3D sound stage."
+        case .ldac: localized("High-resolution Bluetooth audio. macOS streams AAC/SBC, so this mostly matters for Android sources.")
+        case .wearingDetection: localized("Pause when you take the headphones off.")
+        case .autoPlayPause: localized("Resume playback when you put them back on.")
+        case .gamingMode: localized("Lower latency for games and video.")
+        case .touchLock: localized("Ignore accidental touches.")
+        case .soundLeakCompensation: localized("Keeps bass full when the fit is loose.")
+        case .surroundSound: localized("Virtual 3D sound stage.")
         default: nil
         }
     }

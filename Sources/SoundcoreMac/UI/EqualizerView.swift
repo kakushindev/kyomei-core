@@ -13,7 +13,7 @@ struct EqualizerView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     EqualizerEditorCard(
                         equalizer: eq,
-                        title: controller.equalizerName(state) ?? "Equalizer",
+                        title: controller.equalizerName(state) ?? localized("Equalizer"),
                         hint: hint(state, spec, locked: locked),
                         allowsCustom: spec.allowsCustom,
                         editable: editable,
@@ -23,7 +23,7 @@ struct EqualizerView: View {
 
                     if spec.allowsCustom, !controller.customProfiles.profiles.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("My Profiles").font(.headline).accessibilityAddTraits(.isHeader)
+                            Text(localized("My Profiles")).font(.headline).accessibilityAddTraits(.isHeader)
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
                                 ForEach(controller.customProfiles.profiles) { profile in
                                     PresetChip(title: profile.name, tenths: profile.bands,
@@ -32,7 +32,7 @@ struct EqualizerView: View {
                                     }
                                     .disabled(!editable)
                                     .contextMenu {
-                                        Button("Delete", role: .destructive) { controller.customProfiles.delete(profile) }
+                                        Button(localized("Delete"), role: .destructive) { controller.customProfiles.delete(profile) }
                                     }
                                 }
                             }
@@ -56,10 +56,10 @@ struct EqualizerView: View {
     }
 
     private func hint(_ state: DeviceState, _ spec: EqualizerSpec, locked: Bool) -> String {
-        if locked { return "Put both earbuds in to change the equalizer." }
-        if !spec.allowsCustom { return "This model only supports the built-in presets." }
-        if state.spatialAudio?.isEnabled == true { return "Spatial audio is on. Changing the EQ turns it off." }
-        return "Drag a band to shape your sound. Double-click a band to reset it."
+        if locked { return localized("Put both earbuds in to change the equalizer.") }
+        if !spec.allowsCustom { return localized("This model only supports the built-in presets.") }
+        if state.spatialAudio?.isEnabled == true { return localized("Spatial audio is on. Changing the EQ turns it off.") }
+        return localized("Drag a band to shape your sound. Double-click a band to reset it.")
     }
 }
 
@@ -93,11 +93,11 @@ private struct EqualizerEditorCard: View {
                 }
                 Spacer()
                 if allowsCustom {
-                    Button("Reset") {
+                    Button(localized("Reset")) {
                         apply(Array(repeating: 0, count: equalizerFrequencies.count))
                     }
                     .disabled(!editable || (bands.allSatisfy { $0 == 0 } && equalizer.isCustom))
-                    Button("Save…") {
+                    Button(localized("Save…")) {
                         profileName = ""
                         showingSave = true
                     }
@@ -152,19 +152,19 @@ private struct EqualizerEditorCard: View {
 
             HStack(spacing: 8) {
                 Button(action: copyGraphicEQ) {
-                    Label("Copy GraphicEQ", systemImage: "doc.on.doc")
+                    Label(localized("Copy GraphicEQ"), systemImage: "doc.on.doc")
                 }
                 if allowsCustom {
                     Button {
                         graphicEQText = NSPasteboard.general.string(forType: .string) ?? ""
                         showingImport = true
                     } label: {
-                        Label("Paste GraphicEQ…", systemImage: "clipboard")
+                        Label(localized("Paste GraphicEQ…"), systemImage: "clipboard")
                     }
                     .disabled(!editable)
                 }
                 if copied {
-                    Label("Copied", systemImage: "checkmark")
+                    Label(localized("Copied"), systemImage: "checkmark")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -180,7 +180,7 @@ private struct EqualizerEditorCard: View {
             }
         }
         .onChange(of: bands) { copied = false }
-        .alert("Couldn’t copy GraphicEQ", isPresented: $showingCopyError) {
+        .alert(localized("Couldn’t copy GraphicEQ"), isPresented: $showingCopyError) {
             Button("OK", role: .cancel) {}
         }
         .sheet(isPresented: $showingImport) {
@@ -192,13 +192,13 @@ private struct EqualizerEditorCard: View {
         }
         .sheet(isPresented: $showingSave) {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Save Custom EQ").font(.headline)
-                TextField("Profile name", text: $profileName).frame(width: 260)
+                Text(localized("Save Custom EQ")).font(.headline)
+                TextField(localized("Profile name"), text: $profileName).frame(width: 260)
                     .onSubmit(saveProfile)
                 HStack {
                     Spacer()
-                    Button("Cancel", role: .cancel) { showingSave = false }
-                    Button("Save", action: saveProfile)
+                    Button(localized("Cancel"), role: .cancel) { showingSave = false }
+                    Button(localized("Save"), action: saveProfile)
                         .keyboardShortcut(.defaultAction)
                         .disabled(profileName.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
@@ -244,9 +244,9 @@ private struct GraphicEQImportSheet: View {
         let preview = Result { try GraphicEQ(text) }
 
         VStack(alignment: .leading, spacing: 12) {
-            Text("Paste GraphicEQ").font(.title3.weight(.semibold))
+            Text(localized("Paste GraphicEQ")).font(.title3.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
-            Text("Paste an AutoEq or Equalizer APO GraphicEQ line to preview its eight Soundcore bands.")
+            Text(localized("Paste an AutoEq or Equalizer APO GraphicEQ line to preview its eight Soundcore bands."))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -258,7 +258,7 @@ private struct GraphicEQImportSheet: View {
                 .frame(height: 105)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                 .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary) }
-                .accessibilityLabel("GraphicEQ text")
+                .accessibilityLabel(localized("GraphicEQ text"))
 
             switch preview {
             case .success(let curve):
@@ -276,8 +276,8 @@ private struct GraphicEQImportSheet: View {
                             }
                             .frame(maxWidth: .infinity)
                             .accessibilityElement(children: .ignore)
-                            .accessibilityLabel("\(frequency) hertz")
-                            .accessibilityValue("\(gain) decibels")
+                            .accessibilityLabel(localized("\(frequency.formatted()) hertz"))
+                            .accessibilityValue(localized("\(gain) decibels"))
                         }
                     }
                 }
@@ -285,13 +285,13 @@ private struct GraphicEQImportSheet: View {
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
 
                 if curve.clipped {
-                    Label("Some gains were limited to ±6 dB.", systemImage: "exclamationmark.triangle")
+                    Label(localized("Some gains were limited to ±6 dB."), systemImage: "exclamationmark.triangle")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
             case .failure(let error):
                 if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Label(error.localizedDescription, systemImage: "exclamationmark.circle")
+                    Label(importMessage(error), systemImage: "exclamationmark.circle")
                         .font(.callout)
                         .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
@@ -299,15 +299,15 @@ private struct GraphicEQImportSheet: View {
             }
 
             if !canApply {
-                Label("The connected device’s equalizer is unavailable.", systemImage: "lock")
+                Label(localized("The connected device’s equalizer is unavailable."), systemImage: "lock")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
 
             HStack {
                 Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }
-                Button("Apply") {
+                Button(localized("Cancel"), role: .cancel) { dismiss() }
+                Button(localized("Apply")) {
                     if case .success(let curve) = preview { onApply(curve.gains) }
                 }
                 .keyboardShortcut(.defaultAction)
@@ -316,6 +316,16 @@ private struct GraphicEQImportSheet: View {
         }
         .padding(20)
         .frame(width: 480)
+    }
+}
+
+private func importMessage(_ error: Error) -> String {
+    switch error as? GraphicEQ.ParseError {
+    case .tooLarge: localized("Use a GraphicEQ curve smaller than 64 KB.")
+    case .missingPairs: localized("Enter at least two frequency and gain pairs, such as 100 2; 200 -1.")
+    case .invalidPair(let number): localized("Pair \(number) needs a positive frequency in Hz and a finite gain in dB. Use only GraphicEQ text.")
+    case .duplicateFrequency: localized("Each frequency must appear only once.")
+    case nil: error.localizedDescription
     }
 }
 
@@ -332,10 +342,10 @@ private struct EqualizerPresetsGrid: View, Equatable {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Presets").font(.headline).accessibilityAddTraits(.isHeader)
+            Text(localized("Presets")).font(.headline).accessibilityAddTraits(.isHeader)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
                 ForEach(presets) { preset in
-                    PresetChip(title: preset.name, tenths: preset.visibleBands, isSelected: selectedPresetID == preset.id) {
+                    PresetChip(title: localized.name(preset.name), tenths: preset.visibleBands, isSelected: selectedPresetID == preset.id) {
                         onSelect(preset)
                     }
                     .disabled(locked)

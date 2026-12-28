@@ -22,10 +22,12 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
     public var ambientMode: UInt8?
     public var availableModes: [UInt8]
     public var equalizerName: String?
+    /// Only built-in EQ names are translated. Older snapshots lack this distinction.
+    public var equalizerNameIsKey: Bool?
     public var updated: Date
 
     public init(deviceName: String, isConnected: Bool, isHeadphones: Bool, left: Level?, right: Level?, caseLevel: Level?,
-                ambientMode: UInt8?, availableModes: [UInt8], equalizerName: String?, updated: Date) {
+                ambientMode: UInt8?, availableModes: [UInt8], equalizerName: String?, updated: Date, equalizerNameIsKey: Bool? = nil) {
         self.deviceName = deviceName
         self.isConnected = isConnected
         self.isHeadphones = isHeadphones
@@ -36,13 +38,14 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         self.availableModes = availableModes
         self.equalizerName = equalizerName
         self.updated = updated
+        self.equalizerNameIsKey = equalizerNameIsKey
     }
 
     public static let placeholder = WidgetSnapshot(
         deviceName: "soundcore R60i NC", isConnected: true, isHeadphones: false,
         left: Level(percent: 90, isCharging: false), right: Level(percent: 80, isCharging: false),
         caseLevel: Level(percent: 60, isCharging: true), ambientMode: 0, availableModes: [0, 1, 2],
-        equalizerName: "Acoustic", updated: .now)
+        equalizerName: "Acoustic", updated: .now, equalizerNameIsKey: true)
 
     /// Compares all fields except `updated`.
     public func contentEquals(_ other: WidgetSnapshot) -> Bool {
@@ -54,6 +57,7 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         caseLevel == other.caseLevel &&
         availableModes == other.availableModes &&
         equalizerName == other.equalizerName &&
+        equalizerNameIsKey == other.equalizerNameIsKey &&
         deviceName == other.deviceName
     }
 

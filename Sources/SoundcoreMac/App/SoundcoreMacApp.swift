@@ -362,47 +362,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         // App menu
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "About \(Brand.name)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: localized("About \(Brand.name)"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettingsAction(_:)), keyEquivalent: ",")
+        let settingsItem = NSMenuItem(title: localized("Settings…"), action: #selector(openSettingsAction(_:)), keyEquivalent: ",")
         settingsItem.target = self
         appMenu.addItem(settingsItem)
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Hide \(Brand.name)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        let hideOthersItem = NSMenuItem(title: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: localized("Hide \(Brand.name)"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthersItem = NSMenuItem(title: localized("Hide Others"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
         hideOthersItem.keyEquivalentModifierMask = [.command, .option]
         appMenu.addItem(hideOthersItem)
-        appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: localized("Show All"), action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit \(Brand.name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: localized("Quit \(Brand.name)"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
         // File menu
         let fileMenuItem = NSMenuItem()
-        let fileMenu = NSMenu(title: "File")
-        fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let fileMenu = NSMenu(title: localized("File"))
+        fileMenu.addItem(withTitle: localized("Close Window"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
 
         // Edit menu (standard responder actions for text fields)
         let editMenuItem = NSMenuItem()
-        let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-        let redoItem = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        let editMenu = NSMenu(title: localized("Edit"))
+        editMenu.addItem(withTitle: localized("Undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = NSMenuItem(title: localized("Redo"), action: Selector(("redo:")), keyEquivalent: "z")
         redoItem.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(redoItem)
         editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: localized("Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: localized("Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: localized("Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: localized("Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
         // Headphones menu
         let headphonesMenuItem = NSMenuItem()
-        let hpMenu = NSMenu(title: "Headphones")
+        let hpMenu = NSMenu(title: localized("Headphones"))
         hpMenu.autoenablesItems = false
         hpMenu.delegate = self
 
@@ -419,7 +419,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
             return (mode, item)
         }
 
-        let cycleItem = NSMenuItem(title: "Cycle Sound Mode", action: #selector(cycleSoundModeAction(_:)), keyEquivalent: "m")
+        let cycleItem = NSMenuItem(title: localized("Cycle Sound Mode"), action: #selector(cycleSoundModeAction(_:)), keyEquivalent: "m")
         cycleItem.keyEquivalentModifierMask = [.command]
         cycleItem.target = self
         hpMenu.addItem(cycleItem)
@@ -429,19 +429,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
         hpMenu.addItem(spatialSep)
         spatialAudioSeparator = spatialSep
 
-        let spatialItem = NSMenuItem(title: "Toggle Spatial Audio", action: #selector(toggleSpatialAudioAction(_:)), keyEquivalent: "")
+        let spatialItem = NSMenuItem(title: localized("Toggle Spatial Audio"), action: #selector(toggleSpatialAudioAction(_:)), keyEquivalent: "")
         spatialItem.target = self
         hpMenu.addItem(spatialItem)
         spatialAudioItem = spatialItem
 
         hpMenu.addItem(.separator())
 
-        let refreshItem = NSMenuItem(title: "Refresh", action: #selector(refreshAction(_:)), keyEquivalent: "r")
+        let refreshItem = NSMenuItem(title: localized("Refresh"), action: #selector(refreshAction(_:)), keyEquivalent: "r")
         refreshItem.keyEquivalentModifierMask = [.command]
         refreshItem.target = self
         hpMenu.addItem(refreshItem)
 
-        let reconnectItem = NSMenuItem(title: "Reconnect", action: #selector(reconnectAction(_:)), keyEquivalent: "r")
+        let reconnectItem = NSMenuItem(title: localized("Reconnect"), action: #selector(reconnectAction(_:)), keyEquivalent: "r")
         reconnectItem.keyEquivalentModifierMask = [.command, .shift]
         reconnectItem.target = self
         hpMenu.addItem(reconnectItem)
@@ -452,9 +452,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
 
         // View menu
         let viewMenuItem = NSMenuItem()
-        let viewMenu = NSMenu(title: "View")
-        let appearanceRootItem = NSMenuItem(title: "Appearance", action: nil, keyEquivalent: "")
-        let appSubmenu = NSMenu(title: "Appearance")
+        let viewMenu = NSMenu(title: localized("View"))
+        let appearanceRootItem = NSMenuItem(title: localized("Appearance"), action: nil, keyEquivalent: "")
+        let appSubmenu = NSMenu(title: localized("Appearance"))
         appSubmenu.delegate = self
         appearanceMenuItems = AppAppearance.allCases.enumerated().map { index, option in
             let item = NSMenuItem(title: option.title, action: #selector(selectAppearanceAction(_:)), keyEquivalent: "")
@@ -471,13 +471,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
 
         // Window menu (no ⌘M so Headphones > Cycle Sound Mode owns ⌘M cleanly)
         let windowMenuItem = NSMenuItem()
-        let windowMenu = NSMenu(title: "Window")
-        let minimizeItem = NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        let windowMenu = NSMenu(title: localized("Window"))
+        let minimizeItem = NSMenuItem(title: localized("Minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         minimizeItem.keyEquivalentModifierMask = [.command, .option]
         windowMenu.addItem(minimizeItem)
-        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windowMenu.addItem(withTitle: localized("Zoom"), action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         windowMenu.addItem(.separator())
-        windowMenu.addItem(withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        windowMenu.addItem(withTitle: localized("Bring All to Front"), action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
 
@@ -565,30 +565,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSM
 // MARK: - On-Demand Window Controllers
 
 @MainActor
-private final class MainWindowController: NSWindowController, NSWindowDelegate {
+final class MainWindowController: NSWindowController, NSWindowDelegate {
+    static let defaultSize = NSSize(width: 940, height: 680)
     private var onClose: (() -> Void)?
 
-    init(controller: DeviceController, onClose: @escaping () -> Void) {
+    init(controller: DeviceController, autosaveName: String = "KyomeiMainWindow", onClose: @escaping () -> Void) {
         self.onClose = onClose
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 940, height: 680),
+            contentRect: NSRect(origin: .zero, size: Self.defaultSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        window.minSize = NSSize(width: 760, height: 520)
         window.title = Brand.name
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
-        window.center()
-        window.setFrameAutosaveName("KyomeiMainWindow")
 
+        // Assigning the content resizes the window to the SwiftUI minimum, so the size comes after.
         window.contentViewController = NSHostingController(
             rootView: MainWindowRoot(navigation: AppDelegate.shared.navigation, controller: controller)
         )
+        window.minSize = NSSize(width: 760, height: 520)
+        window.setContentSize(Self.defaultSize)
+        window.center()
+        window.setFrameUsingName(autosaveName)
+        window.setFrameAutosaveName(autosaveName)
 
         super.init(window: window)
         window.delegate = self
@@ -622,7 +626,7 @@ private final class SettingsWindowController: NSWindowController, NSWindowDelega
             backing: .buffered,
             defer: false
         )
-        window.title = "Settings"
+        window.title = localized("Settings")
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.center()

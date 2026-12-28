@@ -63,6 +63,11 @@ else
   lipo -create "${WIDGET_BINARIES[@]}" -output "$APPEX/Contents/MacOS/KyomeiWidget"
 fi
 
+# Expose each target's languages directly to macOS before signing either bundle.
+mkdir -p "$APPEX/Contents/Resources"
+cp -R Sources/SoundcoreMac/Resources/*.lproj "$APP/Contents/Resources/"
+cp -R Sources/SoundcoreWidget/Resources/*.lproj "$APPEX/Contents/Resources/"
+
 ICONSET="$BUILD_DIR/AppIcon.iconset"
 if [[ ! -f "$BUILD_DIR/AppIcon.icns" || scripts/make-icon.swift -nt "$BUILD_DIR/AppIcon.icns" || "$ROOT/scripts/build-app.sh" -nt "$BUILD_DIR/AppIcon.icns" ]]; then
   echo "▸ Rendering icon…"
