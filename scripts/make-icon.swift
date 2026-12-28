@@ -36,8 +36,22 @@ func sketchCircle(center c: CGPoint, radius r: CGFloat, from: CGFloat = 0, to: C
     }
 }
 
-let image = NSImage(size: NSSize(width: size, height: size))
-image.lockFocus()
+let rep = NSBitmapImageRep(
+    bitmapDataPlanes: nil,
+    pixelsWide: 1024,
+    pixelsHigh: 1024,
+    bitsPerSample: 8,
+    samplesPerPixel: 4,
+    hasAlpha: true,
+    isPlanar: false,
+    colorSpaceName: .deviceRGB,
+    bytesPerRow: 0,
+    bitsPerPixel: 0
+)!
+let context = NSGraphicsContext(bitmapImageRep: rep)!
+NSGraphicsContext.saveGraphicsState()
+NSGraphicsContext.current = context
+context.cgContext.clear(CGRect(x: 0, y: 0, width: size, height: size))
 
 // Squircle on Apple's icon grid.
 let inset: CGFloat = 100
@@ -111,6 +125,5 @@ for (i, glyph) in ["共", "鳴"].enumerated() {
 NSGraphicsContext.current?.restoreGraphicsState()
 NSGraphicsContext.current?.restoreGraphicsState()
 
-image.unlockFocus()
-let rep = NSBitmapImageRep(data: image.tiffRepresentation!)!
+NSGraphicsContext.restoreGraphicsState()
 try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: output))

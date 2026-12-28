@@ -27,15 +27,28 @@ public enum Commands {
     public static let setLimitHighVolume = Command(0x20, 0x82)
     public static let setLimitHighVolumeRefreshRate = Command(0x20, 0x81)
 
+    private static let boolFalse: [UInt8] = [0]
+    private static let boolTrue: [UInt8] = [1]
+    private static let refreshRateBodies: [[UInt8]] = [[0], [1], [2]]
+    private static let bassUpEnabled: [UInt8] = [0, 0, ButtonAction.bassUp.rawValue]
+    private static let bassUpDisabled: [UInt8] = [0, 0, 0x0F]
+    private static let soundModeCycleBodies: [[UInt8]] = [
+        [0], [1], [2], [3], [4], [5], [6], [7],
+    ]
+
     public static func requestState() -> Packet { Packet(state) }
     public static func requestLdacState() -> Packet { Packet(ldacState) }
     public static func requestDualConnectionDevices() -> Packet { Packet(dualConnectionDevices) }
 
     static func soundModes(_ body: [UInt8]) -> Packet { Packet(setSoundModes, body) }
 
-    public static func flag(_ command: Command, _ value: Bool) -> Packet { Packet(command, [value ? 1 : 0]) }
+    public static func flag(_ command: Command, _ value: Bool) -> Packet {
+        Packet(command, value ? boolTrue : boolFalse)
+    }
 
-    public static func soundModeCycle(_ cycle: AmbientSoundModeCycle) -> Packet { Packet(setSoundModeCycle, [cycle.byte]) }
+    public static func soundModeCycle(_ cycle: AmbientSoundModeCycle) -> Packet {
+        Packet(setSoundModeCycle, soundModeCycleBodies[Int(cycle.byte)])
+    }
 
     public static func spatialAudio(_ spatial: SpatialAudio) -> Packet {
         Packet(setSpatialAudio, [spatial.isEnabled ? 1 : 0, 0, spatial.mode.rawValue])
@@ -43,7 +56,7 @@ public enum Commands {
 
     /// Space Q45 / Space One double press: bass up or nothing.
     public static func bassUpButton(_ enabled: Bool) -> Packet {
-        Packet(setButton, [0, 0, enabled ? ButtonAction.bassUp.rawValue : 0x0F])
+        Packet(setButton, enabled ? bassUpEnabled : bassUpDisabled)
     }
 
     public static func autoPowerOff(_ value: AutoPowerOff) -> Packet {
@@ -55,7 +68,7 @@ public enum Commands {
     }
 
     public static func limitHighVolumeRefreshRate(_ rate: DecibelRefreshRate) -> Packet {
-        Packet(setLimitHighVolumeRefreshRate, [rate.rawValue])
+        Packet(setLimitHighVolumeRefreshRate, refreshRateBodies[Int(rate.rawValue)])
     }
 
     public static func dualConnection(connect: Bool, mac: [UInt8]) -> Packet {

@@ -92,9 +92,7 @@ private final class FakeNotification: IOBluetoothUserNotification {
     do {
         try await connection.open()
         Issue.record("A late open callback revived a closed channel")
-    } catch TransportError.openFailed(let code) {
-        #expect(code == kIOReturnNotOpen)
-    }
+    } catch TransportError.notOpen {}
 }
 
 @MainActor
